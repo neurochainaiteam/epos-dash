@@ -16,7 +16,7 @@ function ChartTooltip({ active, payload, label }) {
   )
 }
 
-export default function RevenueAreaChart({ data, height = 240 }) {
+export default function RevenueAreaChart({ data, height = 240, xKey = 'hour', interval = 1 }) {
   return (
     <ResponsiveContainer width="100%" height={height}>
       <AreaChart data={data} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
@@ -27,7 +27,7 @@ export default function RevenueAreaChart({ data, height = 240 }) {
           </linearGradient>
         </defs>
         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={CHART.grid} />
-        <XAxis dataKey="hour" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: CHART.axis }} interval={1} />
+        <XAxis dataKey={xKey} tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: CHART.axis }} interval={interval} />
         <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: CHART.axis }} tickFormatter={(v) => `£${v}`} />
         <Tooltip content={<ChartTooltip />} />
         <Area type="monotone" dataKey="revenue" stroke={CHART.cyan} strokeWidth={2.5} fill="url(#revFill)" />

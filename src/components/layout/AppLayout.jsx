@@ -1,11 +1,20 @@
 import { useState } from 'react'
-import { Outlet, useLocation } from 'react-router-dom'
+import { Outlet, useLocation, Navigate } from 'react-router-dom'
 import { cn } from '@/lib/utils'
+import { useApp } from '@/context/AppContext'
 import Sidebar from './Sidebar'
+import ActingBanner from './ActingBanner'
 
 export default function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const location = useLocation()
+  const { isPlatformAdmin, actingOrgId } = useApp()
+
+  // A NeuroChain platform admin who isn't inside a client yet must pick one first
+  // (otherwise data pages would show every client's rows blended together).
+  if (isPlatformAdmin && !actingOrgId && location.pathname !== '/clients') {
+    return <Navigate to="/clients" replace />
+  }
 
   return (
     <div className="flex h-screen overflow-hidden bg-background">
@@ -40,6 +49,7 @@ export default function AppLayout() {
           </button>
         </header>
 
+        <ActingBanner />
         <main key={location.pathname} className="flex-1 overflow-y-auto animate-fade-in">
           <Outlet />
         </main>

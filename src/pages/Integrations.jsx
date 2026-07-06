@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import GoToPageLink from '@/components/ui/GoToPageLink'
 
 const STATUS = {
   Connected: { icon: CheckCircle2, variant: 'success' },
@@ -113,8 +114,8 @@ export default function Integrations() {
               {allChannels.length === 0 && <p className="text-sm text-muted-foreground">No orders today yet.</p>}
             </div>
           )}
-          <Link to="/orders" className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-brand-cyanText hover:underline">
-            View tagged orders in the live feed →
+          <Link to="/orders" className="group mt-4 inline-flex hover:underline">
+            <GoToPageLink label="View tagged orders in the live feed" className="text-sm font-medium" />
           </Link>
         </Card>
 

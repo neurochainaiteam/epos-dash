@@ -164,3 +164,59 @@ export function landingPageForRole(role, overrides) {
 export function capabilitiesForRole(role) {
   return ROLE_CAPABILITIES[role] || { switchLocations: false, allLocations: false }
 }
+
+// ---------------------------------------------------------------------------
+// GRANULAR FEATURE PERMISSIONS
+// ---------------------------------------------------------------------------
+// Beyond page-level access, individual UI elements are gated by a feature key.
+// A feature's `roles` array is the BASELINE (which roles see it by default).
+// Per-user overrides (set by a Director on the User Permissions page) layer on
+// top and can grant or revoke a feature for one specific person — even beyond
+// their role's default. Director always sees everything.
+//
+// To gate a bit of UI: `const canSee = useCanSee('staff.wage')` then render
+// conditionally, or wrap it in <RequirePermission permission="staff.wage">.
+export const FEATURES = [
+  { key: 'staff.wage',         label: 'Hourly wage',            desc: 'See staff hourly pay rates on Staff & Schedule',      roles: [ROLES.DIRECTOR] },
+  { key: 'staff.team_size',    label: 'Team size',              desc: 'See total team headcount on Staff & Schedule',       roles: [ROLES.DIRECTOR] },
+  { key: 'analytics.view',     label: 'Analytics visibility',   desc: 'Access the Analytics page and its breakdowns',        roles: [ROLES.MANAGER, ROLES.DIRECTOR] },
+  { key: 'checklists.director',label: 'Director-only checklists',desc: 'See checklists marked director-only (e.g. Finances)', roles: [ROLES.DIRECTOR] },
+  { key: 'pnl.financials',     label: 'P&L financials',         desc: 'See profit & loss figures on the P&L page',           roles: [ROLES.MANAGER, ROLES.DIRECTOR] },
+  { key: 'users.invite',       label: 'Invite users',           desc: 'Add new users (invite a teammate to their branch)',   roles: [ROLES.MANAGER, ROLES.DIRECTOR] },
+]
+
+export const FEATURE_KEYS = FEATURES.map((f) => f.key)
+const DEFAULT_FEATURE_ROLES = Object.fromEntries(FEATURES.map((f) => [f.key, f.roles]))
+
+/** Baseline (role-default) visibility for a feature, before per-user overrides. */
+export function featureDefaultForRole(role, featureKey) {
+  if (role === ROLES.DIRECTOR) return true
+  const allowed = DEFAULT_FEATURE_ROLES[featureKey]
+  return allowed ? allowed.includes(role) : true   // unknown key → visible by default
+}
+
+/**
+ * Resolve whether a user can see a feature, applying their per-user override.
+ * `userOverride` is a sparse { [featureKey]: boolean } map for THIS user.
+ */
+export function canSeeFeature(role, featureKey, userOverride) {
+  if (role === ROLES.DIRECTOR) return true
+  if (userOverride && Object.prototype.hasOwnProperty.call(userOverride, featureKey)) {
+    return !!userOverride[featureKey]
+  }
+  return featureDefaultForRole(role, featureKey)
+}
+
+/**
+ * Resolve page access for a single user: role defaults (incl. role-level
+ * overrides) PLUS this user's personal override, which can grant access beyond
+ * the role's normal tier (a Director explicitly opening one page for one person)
+ * or revoke it. Director is always full access.
+ */
+export function canAccessForUser(role, pageKey, roleOverrides, userOverride) {
+  if (role === ROLES.DIRECTOR) return true
+  if (userOverride && Object.prototype.hasOwnProperty.call(userOverride, pageKey)) {
+    return !!userOverride[pageKey]
+  }
+  return canAccess(role, pageKey, roleOverrides)
+}
