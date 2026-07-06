@@ -1,14 +1,22 @@
 import { createContext, useContext, useCallback, useEffect, useMemo, useState } from 'react'
 import { supabase } from '@/lib/supabase'
+import * as db from '@/lib/db'
 import {
   capabilitiesForRole, effectivePermissionList,
   canAccess as canAccessFor, pagesForRole as pagesForRoleFor, landingPageForRole,
+  canSeeFeature, canAccessForUser, PAGES,
 } from '@/config/roles'
-import { LOCATIONS, ALL_LOCATIONS_ID } from '@/data/mockData'
+import { LOCATIONS, ALL_LOCATIONS_ID, hydrateLocationsFromDb } from '@/data/mockData'
+import { bustQueryCache } from '@/hooks/useQuery'
 
 const AppContext = createContext(null)
 
-const PERMISSIONS_KEY = 'neurochain.permissions'
+const PERMISSIONS_KEY = 'neurochain.permissions'        // role-level page overrides
+const USER_PERMS_KEY  = 'neurochain.userPermissions'    // { [userId]: { [permKey]: bool } }
+const USER_ROLES_KEY  = 'neurochain.userRoles'          // { [userId]: role } local role overrides
+const USER_LOCS_KEY   = 'neurochain.userLocations'      // { [userId]: 'all' | ['bham', …] } branch access
+const USER_STATUS_KEY = 'neurochain.userStatus'         // { [userId]: 'inactive' }  (absent = active)
+const INVITES_KEY     = 'neurochain.invitedUsers'       // [{ id, name, email, role, locations }] locally-added
 
 function loadJSON(key, fallback) {
   try {
@@ -24,12 +32,19 @@ export function AppProvider({ children }) {
   const [profile, setProfile] = useState(null)   // { role, name, job_title, location_id }
   const [authLoading, setAuthLoading] = useState(true)
   const [permissions, setPermissions] = useState(() => loadJSON(PERMISSIONS_KEY, {}))
+  const [userPerms, setUserPerms] = useState(() => loadJSON(USER_PERMS_KEY, {}))
+  const [userRoles, setUserRoles] = useState(() => loadJSON(USER_ROLES_KEY, {}))
+  const [locationsVersion, setLocationsVersion] = useState(0)
+  const bumpLocations = useCallback(() => setLocationsVersion((v) => v + 1), [])
+  const [userLocations, setUserLocations] = useState(() => loadJSON(USER_LOCS_KEY, {}))
+  const [userStatus, setUserStatus] = useState(() => loadJSON(USER_STATUS_KEY, {}))
+  const [invitedUsers, setInvitedUsers] = useState(() => loadJSON(INVITES_KEY, []))
 
   // Fetch the profile row plus the matching location name for the given user ID.
   async function fetchProfile(userId) {
     const { data, error } = await supabase
       .from('profiles')
-      .select('role, name, job_title, location_id')
+      .select('role, name, job_title, location_id, org_id, acting_org_id, is_platform_admin')
       .eq('id', userId)
       .maybeSingle()
     if (error) throw new Error(`Profile fetch failed: ${error.message} (${error.code})`)
@@ -84,6 +99,35 @@ export function AppProvider({ children }) {
   useEffect(() => {
     localStorage.setItem(PERMISSIONS_KEY, JSON.stringify(permissions))
   }, [permissions])
+  useEffect(() => {
+    localStorage.setItem(USER_PERMS_KEY, JSON.stringify(userPerms))
+  }, [userPerms])
+  useEffect(() => {
+    localStorage.setItem(USER_ROLES_KEY, JSON.stringify(userRoles))
+  }, [userRoles])
+  useEffect(() => { localStorage.setItem(USER_LOCS_KEY, JSON.stringify(userLocations)) }, [userLocations])
+  useEffect(() => { localStorage.setItem(USER_STATUS_KEY, JSON.stringify(userStatus)) }, [userStatus])
+  useEffect(() => { localStorage.setItem(INVITES_KEY, JSON.stringify(invitedUsers)) }, [invitedUsers])
+
+  // On mount: reconcile LOCATIONS with the real `locations` table, then re-render.
+  useEffect(() => { hydrateLocationsFromDb().then(() => bumpLocations()) }, [])
+
+  // On mount: pull DB-backed role/user permission overrides + invites into state.
+  // Best-effort and only fills an EMPTY local store, so local edits are never
+  // clobbered (RLS returns nothing unless a real session is signed in).
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      const [ro, uo, inv] = await Promise.all([
+        db.fetchPermissionOverrides(), db.fetchUserPermissionOverrides(), db.fetchUserInvites(),
+      ])
+      if (!active) return
+      if (!ro.error && ro.data && Object.keys(ro.data).length) setPermissions((p) => (Object.keys(p).length ? p : ro.data))
+      if (!uo.error && uo.data && Object.keys(uo.data).length) setUserPerms((p) => (Object.keys(p).length ? p : uo.data))
+      if (!inv.error && inv.data && inv.data.length) setInvitedUsers((p) => (p.length ? p : inv.data))
+    })().catch(() => {})
+    return () => { active = false }
+  }, [])
 
   async function signIn(email, password) {
     const { data, error } = await supabase.auth.signInWithPassword({ email, password })
@@ -100,6 +144,7 @@ export function AppProvider({ children }) {
 
   async function signOut() {
     await supabase.auth.signOut()
+    bustQueryCache()
     setSession(null)
     setProfile(null)
   }
@@ -113,19 +158,120 @@ export function AppProvider({ children }) {
       ...prev,
       [role]: { ...(prev[role] || {}), [pageKey]: allowed },
     }))
+    db.upsertPermissionOverride(role, pageKey, allowed).catch(() => {}) // best-effort; local wins
   }, [])
 
-  const resetPermissions = useCallback(() => setPermissions({}), [])
+  const resetPermissions = useCallback(() => {
+    setPermissions({})
+    db.clearPermissionOverrides().catch(() => {})
+  }, [])
 
-  const role = profile?.role ?? null
+  // Per-user override: set/clear a single permission (page key or feature key) for one user.
+  const setUserPermission = useCallback((userId, permKey, allowed) => {
+    setUserPerms((prev) => ({
+      ...prev,
+      [userId]: { ...(prev[userId] || {}), [permKey]: allowed },
+    }))
+    db.upsertUserPermissionOverride(userId, permKey, allowed).catch(() => {})
+  }, [])
 
-  // Determine the active locationId: director defaults to 'all', others to their assigned location.
+  const clearUserPermission = useCallback((userId, permKey) => {
+    setUserPerms((prev) => {
+      const next = { ...(prev[userId] || {}) }
+      delete next[permKey]
+      return { ...prev, [userId]: next }
+    })
+    db.deleteUserPermissionOverride(userId, permKey).catch(() => {})
+  }, [])
+
+  // Change a user's role. Optimistic local override (always works for the demo);
+  // also best-effort persisted to the DB profiles row (requires a director UPDATE
+  // policy + an authed director session — see MIGRATIONS-TO-REVIEW.md).
+  const setUserRoleOverride = useCallback(async (userId, newRole) => {
+    setUserRoles((prev) => ({ ...prev, [userId]: newRole }))
+    if (userId === session?.user?.id) setProfile((p) => (p ? { ...p, role: newRole } : p))
+    try {
+      await supabase.from('profiles').update({ role: newRole }).eq('id', userId)
+    } catch { /* local override still applies; DB write may be blocked by RLS */ }
+  }, [session])
+
+  // Effective role for any user = DB role unless a local override exists.
+  const effectiveRoleFor = useCallback((userId, dbRole) => userRoles[userId] || dbRole, [userRoles])
+
+  // Per-user branch access: 'all' or a list of location ids. Absent → default.
+  const setUserLocationAccess = useCallback((userId, locs) => {
+    setUserLocations((prev) => ({ ...prev, [userId]: locs }))
+    db.updateProfileLocationAccess(userId, locs).catch(() => {})
+  }, [])
+  // Active/inactive status (soft): inactive users keep their record + history.
+  const setUserActive = useCallback((userId, active) => {
+    setUserStatus((prev) => { const next = { ...prev }; if (active) delete next[userId]; else next[userId] = 'inactive'; return next })
+    db.updateProfileStatus(userId, active ? 'active' : 'inactive').catch(() => {})
+  }, [])
+  const statusFor = useCallback((userId) => (userStatus[userId] === 'inactive' ? 'inactive' : 'active'), [userStatus])
+  const locationsFor = useCallback((userId, dbLocationId, roleForUser) => {
+    const stored = userLocations[userId]
+    if (stored) return stored
+    return capabilitiesForRole(roleForUser).allLocations ? 'all' : (dbLocationId ? [dbLocationId] : [])
+  }, [userLocations])
+
+  // Invite a user for real: the `invite-user` Edge Function creates the account
+  // (service-role, server-side) and Supabase emails them a link to set their own
+  // password. We optimistically add them to the roster + user_invites so the UI
+  // updates instantly; if the function isn't deployed yet the record still shows
+  // (graceful fallback). Returns { ok, error } so the modal can give feedback.
+  const addInvitedUser = useCallback(async (u) => {
+    const rec = { id: `invite-${Date.now()}-${Math.round(Math.random() * 1e5)}`, invited: true, ...u }
+    setInvitedUsers((prev) => [...prev, rec])
+    // Track the pending invite in user_invites (roster/pending list).
+    db.insertUserInvite(u).then(({ data }) => {
+      if (data?.id) setInvitedUsers((prev) => prev.map((x) => (x.id === rec.id ? { ...x, id: data.id } : x)))
+    }).catch(() => {})
+    // Fire the real invite email via the Edge Function.
+    const res = await db.inviteUser(u)
+    return { ...res, rec }
+  }, [])
+  const removeInvitedUser = useCallback((userId) => {
+    setInvitedUsers((prev) => prev.filter((u) => u.id !== userId))
+    db.deleteUserInvite(userId).catch(() => {})
+  }, [])
+
+  // The signed-in user's own effective role (local override wins).
+  const role = (session?.user?.id && userRoles[session.user.id]) || profile?.role || null
+  const myOverride = (session?.user?.id && userPerms[session.user.id]) || {}
+
+  // The current user's allowed branches (per-user access overrides the default).
+  const myLocations = useMemo(() => {
+    const uid = session?.user?.id
+    return locationsFor(uid, profile?.location_id, role)
+  }, [session, profile, role, locationsFor])
+
+  // Determine the active locationId, clamped to the branches the user may see.
   const locationId = useMemo(() => {
     if (!profile) return LOCATIONS[0].id
-    const caps = capabilitiesForRole(role)
-    if (caps.allLocations) return profile.location_id || ALL_LOCATIONS_ID
-    return profile.location_id || LOCATIONS[0].id
-  }, [profile, role])
+    if (myLocations === 'all' || capabilitiesForRole(role).allLocations) return profile.location_id || ALL_LOCATIONS_ID
+    const list = Array.isArray(myLocations) && myLocations.length ? myLocations : [profile.location_id || LOCATIONS[0].id]
+    return list.includes(profile.location_id) ? profile.location_id : list[0]
+  }, [profile, role, myLocations])
+
+  // ---- NeuroChain platform admin: "act as" a client -----------------------
+  // is_platform_admin grants cross-client access; acting_org_id scopes the whole
+  // app (via the DB org functions) to ONE client while set. Enter/exit call the
+  // set_acting_org RPC then re-read the profile so the UI reflects the new scope.
+  const isPlatformAdmin = !!profile?.is_platform_admin
+  const actingOrgId = profile?.acting_org_id || null
+  const enterClient = useCallback(async (orgId) => {
+    const { error } = await supabase.rpc('set_acting_org', { target: orgId })
+    if (error) throw error
+    bustQueryCache()   // never show the previous client's cached rows
+    if (session?.user?.id) setProfile(await fetchProfile(session.user.id))
+  }, [session])
+  const exitClient = useCallback(async () => {
+    const { error } = await supabase.rpc('set_acting_org', { target: null })
+    if (error) throw error
+    bustQueryCache()
+    if (session?.user?.id) setProfile(await fetchProfile(session.user.id))
+  }, [session])
 
   const value = useMemo(() => {
     const effective = role ? effectivePermissionList(role, permissions) : []
@@ -143,12 +289,52 @@ export function AppProvider({ children }) {
       setPermission,
       resetPermissions,
       effectivePages: effective,
-      canAccess: (pageKey) => effective.includes(pageKey),
-      pagesForRole: (group) => pagesForRoleFor(role, group, permissions),
+      // Page access for the CURRENT user — role default + this user's personal override.
+      canAccess: (pageKey) => canAccessForUser(role, pageKey, permissions, myOverride),
+      // Granular feature gate for the CURRENT user. Use via useCanSee(key).
+      canSee: (featureKey) => canSeeFeature(role, featureKey, myOverride),
+      // Nav for the current user: role pages plus any per-user page grants, in registry order.
+      pagesForRole: (group) => {
+        const base = pagesForRoleFor(role, group, permissions)
+        const extraKeys = Object.keys(myOverride).filter(
+          (k) => myOverride[k] && !base.some((p) => p.key === k),
+        )
+        if (!extraKeys.length) return base
+        const extras = PAGES.filter(
+          (p) => extraKeys.includes(p.key) && (group ? p.group === group : true),
+        )
+        const merged = [...base, ...extras]
+        return PAGES.filter((p) => merged.some((m) => m.key === p.key))
+      },
       canAccessAs: (r, pageKey) => canAccessFor(r, pageKey, permissions),
       landingPath: () => landingPageForRole(role, permissions),
+      // Per-user permission administration (User Permissions page).
+      userPerms,
+      userRoles,
+      effectiveRoleFor,
+      setUserPermission,
+      clearUserPermission,
+      setUserRoleOverride,
+      // Location access, active status, invites (User Permissions page).
+      myLocations,
+      userLocations,
+      setUserLocationAccess,
+      locationsFor,
+      userStatus,
+      setUserActive,
+      statusFor,
+      invitedUsers,
+      addInvitedUser,
+      removeInvitedUser,
+      locationsVersion,
+      bumpLocations,
+      // NeuroChain super-admin
+      isPlatformAdmin,
+      actingOrgId,
+      enterClient,
+      exitClient,
     }
-  }, [session, profile, role, authLoading, locationId, permissions, setPermission, resetPermissions])
+  }, [session, profile, role, myOverride, authLoading, locationId, permissions, setPermission, resetPermissions, userPerms, userRoles, effectiveRoleFor, setUserPermission, clearUserPermission, setUserRoleOverride, myLocations, userLocations, setUserLocationAccess, locationsFor, userStatus, setUserActive, statusFor, invitedUsers, addInvitedUser, removeInvitedUser, locationsVersion, bumpLocations, isPlatformAdmin, actingOrgId, enterClient, exitClient])
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>
 }

@@ -9,29 +9,90 @@
 // All money is in GBP (£). Numbers are realistic for a UK pizza takeaway.
 // ---------------------------------------------------------------------------
 
-export const LOCATIONS = [
-  {
-    id: 'bham',
-    name: 'Sparkhill',
-    city: 'Birmingham',
-    address: '142 Ladypool Road, Birmingham B12 8JS',
-    cuisine: 'Pizza Takeaway',
-  },
-  {
-    id: 'leic',
-    name: 'Belgrave',
-    city: 'Leicester',
-    address: '7 Belgrave Gate, Leicester LE1 3GA',
-    cuisine: 'Pizza Takeaway',
-  },
-  {
-    id: 'cov',
-    name: 'City Centre',
-    city: 'Coventry',
-    address: '33 Far Gosford Street, Coventry CV1 5DZ',
-    cuisine: 'Pizza Takeaway',
-  },
+// Seed branches. New branches a Multisite customer adds are stored in
+// localStorage and merged in at runtime — LOCATIONS is mutated IN PLACE so the
+// ~15 files that `import { LOCATIONS }` all see additions without changes.
+const BASE_LOCATIONS = [
+  { id: 'bham', name: 'Sparkhill',   city: 'Birmingham', address: '142 Ladypool Road, Birmingham B12 8JS', cuisine: 'Pizza Takeaway' },
+  { id: 'leic', name: 'Belgrave',    city: 'Leicester',  address: '7 Belgrave Gate, Leicester LE1 3GA',     cuisine: 'Pizza Takeaway' },
+  { id: 'cov',  name: 'City Centre', city: 'Coventry',   address: '33 Far Gosford Street, Coventry CV1 5DZ', cuisine: 'Pizza Takeaway' },
 ]
+const LOCATIONS_KEY = 'neurochain.locations'   // { custom:[{...}], overrides:{id:patch}, status:{id:'inactive'} }
+const BASE_IDS = new Set(BASE_LOCATIONS.map((l) => l.id))
+
+function loadLocStore() { try { const r = localStorage.getItem(LOCATIONS_KEY); return r ? JSON.parse(r) : {} } catch { return {} } }
+function writeLocStore(s) { try { localStorage.setItem(LOCATIONS_KEY, JSON.stringify(s)) } catch { /* quota */ } }
+const locWarn = (e) => console.warn('[locations] Supabase failed (kept locally):', e?.message || e)
+const locToDbPatch = (patch) => {
+  const out = {}
+  ;['name', 'city', 'address', 'cuisine', 'phone', 'email', 'status'].forEach((k) => { if (k in patch) out[k] = patch[k] })
+  if ('openingHours' in patch) out.opening_hours = patch.openingHours || null
+  return out
+}
+
+let dbLocations = null           // set once hydrated from Supabase (source of truth for the branch set)
+let onLocationsHydrated = null   // AppContext registers a re-render bump here
+
+export const LOCATIONS = []
+function refreshLocations() {
+  const s = loadLocStore()
+  const baseSet = dbLocations || BASE_LOCATIONS
+  const baseIds = new Set(baseSet.map((l) => l.id))
+  const withMeta = (l) => ({ ...l, ...(s.overrides?.[l.id] || {}), custom: !BASE_IDS.has(l.id), status: s.status?.[l.id] || l.status || 'active' })
+  const localCustom = (s.custom || []).filter((l) => !baseIds.has(l.id)) // offline-added, not yet in the DB set
+  const next = [...baseSet.map(withMeta), ...localCustom.map(withMeta)]
+  LOCATIONS.length = 0
+  LOCATIONS.push(...next)
+}
+refreshLocations()
+
+// Bootstrap: the synchronous seed above paints immediately; this reconciles
+// LOCATIONS with the real `locations` table after first render and triggers a
+// re-render via the registered callback. Falls back to the local seed on error
+// (e.g. no auth session), so the app never blocks on it.
+export function registerLocationsHydration(cb) { onLocationsHydrated = cb }
+export async function hydrateLocationsFromDb() {
+  try {
+    const { supabase } = await import('@/lib/supabase')
+    const { data, error } = await supabase.from('locations').select('*').order('created_at')
+    if (error || !data || !data.length) return
+    dbLocations = data.map((r) => ({ id: r.id, name: r.name, city: r.city || '', address: r.address || '', cuisine: r.cuisine || '', openingHours: r.opening_hours || null, phone: r.phone || '', email: r.email || '', status: r.status || 'active' }))
+    refreshLocations()
+    if (onLocationsHydrated) onLocationsHydrated()
+  } catch { /* keep the local seed */ }
+}
+async function locDb() { const { supabase } = await import('@/lib/supabase'); return supabase }
+
+// Active (non-deactivated) branches — used by the switcher, add-dropdowns,
+// comparisons. LOCATIONS itself keeps deactivated ones so historical name
+// lookups (locationName) still resolve.
+export function activeLocations() { return LOCATIONS.filter((l) => l.status !== 'inactive') }
+
+export function addCustomLocation({ name, city = '', address = '', cuisine = '', openingHours, phone = '', email = '' }) {
+  const s = loadLocStore()
+  const base = (name || 'loc').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 8) || 'loc'
+  let id = base; let n = 1
+  const taken = new Set([...BASE_LOCATIONS.map((l) => l.id), ...((s.custom || []).map((l) => l.id))])
+  while (taken.has(id)) id = `${base}${++n}`
+  s.custom = [...(s.custom || []), { id, name, city, address, cuisine, openingHours: openingHours || null, phone, email }]
+  writeLocStore(s); refreshLocations()
+  locDb().then((sb) => sb.from('locations').insert({ id, name, city, address, cuisine, opening_hours: openingHours || null, phone, email, status: 'active' }).then(({ error }) => { if (error) locWarn(error) })).catch(locWarn)
+  return LOCATIONS.find((l) => l.id === id)
+}
+export function updateLocation(id, patch) {
+  const s = loadLocStore()
+  if ((s.custom || []).some((l) => l.id === id)) s.custom = s.custom.map((l) => (l.id === id ? { ...l, ...patch } : l))
+  else s.overrides = { ...(s.overrides || {}), [id]: { ...(s.overrides?.[id] || {}), ...patch } }
+  writeLocStore(s); refreshLocations()
+  const dbPatch = locToDbPatch(patch)
+  if (Object.keys(dbPatch).length) locDb().then((sb) => sb.from('locations').update(dbPatch).eq('id', id).then(({ error }) => { if (error) locWarn(error) })).catch(locWarn)
+}
+export function setLocationActive(id, active) {
+  const s = loadLocStore(); s.status = { ...(s.status || {}) }
+  if (active) delete s.status[id]; else s.status[id] = 'inactive'
+  writeLocStore(s); refreshLocations()
+  locDb().then((sb) => sb.from('locations').update({ status: active ? 'active' : 'inactive' }).eq('id', id).then(({ error }) => { if (error) locWarn(error) })).catch(locWarn)
+}
 
 // Pseudo "today" used for labels across the mock UI.
 export const TODAY_LABEL = 'Wed 10 Jun 2026'
@@ -1085,9 +1146,9 @@ export function getCallLog(locationId) {
 // ===========================================================================
 export const SETUP_FEE = { min: 100, max: 200 }
 export const PLANS = [
-  { key: 'starter', name: 'Starter', price: 39, period: 'mo', locations: 'Single location', tagline: 'For one takeaway finding its feet' },
-  { key: 'pro', name: 'Pro', price: 69, period: 'mo', locations: 'Single location', tagline: 'Full operations, analytics & forecasting', popular: true },
-  { key: 'multisite', name: 'Multi-Site', price: 99, period: 'mo', locations: 'Unlimited locations', tagline: 'Company-wide reporting & control' },
+  { key: 'starter', name: 'Starter', price: 39, period: 'mo', locations: 'Single location', locationLimit: 1, tagline: 'For one takeaway finding its feet' },
+  { key: 'pro', name: 'Pro', price: 69, period: 'mo', locations: 'Single location', locationLimit: 1, tagline: 'Full operations, analytics & forecasting', popular: true },
+  { key: 'multisite', name: 'Multi-Site', price: 99, period: 'mo', locations: 'Unlimited locations', locationLimit: null, tagline: 'Company-wide reporting & control' },
 ]
 export const PLAN_FEATURES = [
   { label: 'EPOS order feed & daily sales', plans: ['starter', 'pro', 'multisite'] },
@@ -1105,6 +1166,14 @@ export const PLAN_FEATURES = [
   { label: 'Priority support', plans: ['multisite'] },
 ]
 export const CURRENT_PLAN_KEY = LOCATIONS.length > 1 ? 'multisite' : 'pro'
+
+// The current plan's included-location allowance (null = unlimited). Read from
+// the same PLANS data the Billing page uses — one source of truth.
+export function planLocationLimit() {
+  const plan = PLANS.find((p) => p.key === CURRENT_PLAN_KEY)
+  return plan ? plan.locationLimit : null
+}
+export function currentPlan() { return PLANS.find((p) => p.key === CURRENT_PLAN_KEY) }
 
 // ===========================================================================
 // FORECASTING INPUTS — 14-day calendar, mock weather + local events.

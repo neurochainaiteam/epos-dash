@@ -1,0 +1,64 @@
+<!-- NeuroChain Ai — "Invite user" email.
+     Email-client-safe: table layout + inline styles only, no SVG, no external
+     CSS/fonts/images (Gmail/Outlook strip those). {{ .ConfirmationURL }} is the
+     Supabase set-password link — leave it in place. -->
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0;padding:0;background-color:#0e0b1a;">
+  <tr>
+    <td align="center" style="padding:32px 16px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;width:100%;background-color:#17122b;border:1px solid #2a2145;border-radius:16px;overflow:hidden;">
+        <!-- gradient brand bar -->
+        <tr>
+          <td style="height:4px;line-height:4px;font-size:0;background-color:#05D7EE;background:linear-gradient(90deg,#05D7EE 0%,#EF36F5 100%);">&nbsp;</td>
+        </tr>
+        <!-- logo + gradient wordmark (baked image so the gradient text renders everywhere) -->
+        <tr>
+          <td align="center" style="padding:30px 32px 6px 32px;">
+            <img src="https://yxspuowrbydzgqhdhohx.supabase.co/storage/v1/object/public/public-assets/email/neurochain-email-header.png" alt="NeuroChain Ai" width="240" style="display:block;width:240px;max-width:72%;height:auto;border:0;outline:none;text-decoration:none;">
+          </td>
+        </tr>
+        <!-- heading -->
+        <tr>
+          <td align="center" style="padding:8px 32px 0 32px;">
+            <h1 style="margin:0;font-family:Arial,Helvetica,sans-serif;font-size:20px;line-height:1.35;font-weight:600;color:#ffffff;">You've been invited to the dashboard</h1>
+          </td>
+        </tr>
+        <!-- body -->
+        <tr>
+          <td style="padding:16px 32px 8px 32px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#c7c1de;text-align:center;">
+            You've been added to your team's <strong style="color:#ffffff;">NeuroChain Ai</strong> EPOS dashboard. Click below to set your password and sign in — your role and location are already assigned.
+          </td>
+        </tr>
+        <!-- bulletproof button -->
+        <tr>
+          <td align="center" style="padding:24px 32px 8px 32px;">
+            <table role="presentation" cellpadding="0" cellspacing="0">
+              <tr>
+                <td align="center" style="border-radius:10px;background-color:#05D7EE;">
+                  <a href="{{ .ConfirmationURL }}" target="_blank" style="display:inline-block;padding:14px 32px;font-family:Arial,Helvetica,sans-serif;font-size:15px;font-weight:700;color:#0e0b1a;text-decoration:none;border-radius:10px;">Set my password</a>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        <!-- fallback link -->
+        <tr>
+          <td style="padding:16px 32px 4px 32px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.6;color:#8a83a8;text-align:center;">
+            If the button doesn't work, copy and paste this link into your browser:
+          </td>
+        </tr>
+        <tr>
+          <td style="padding:0 32px 24px 32px;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;color:#05D7EE;text-align:center;word-break:break-all;">
+            {{ .ConfirmationURL }}
+          </td>
+        </tr>
+        <!-- footer -->
+        <tr>
+          <td style="padding:20px 32px;border-top:1px solid #2a2145;font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;color:#6f688c;text-align:center;">
+            If you weren't expecting this invitation, you can safely ignore this email.<br>
+            &copy; NeuroChain Ai
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>

@@ -74,6 +74,15 @@
 
     /* Darker cyan #0891B2 — use for any cyan text/icon on a white or light-grey surface */
     --cyan-text: 192 91% 36%;
+
+    /* ------------------------------------------------------------------ */
+    /* Neon-blue glow token — ONE source of truth for every hover glow    */
+    /* across the app (cards, rows, nav, buttons). Electric blue #2E9BFF. */
+    /* Stored as raw RGB channels so it can be composed at any opacity:    */
+    /*   rgba(var(--glow-rgb), 0.2)  → the standard low-opacity glow.      */
+    /* Tune the colour here and every hover state follows.                */
+    --glow-rgb: 46, 155, 255;
+    --hover-glow: rgba(var(--glow-rgb), 0.2);
   }
 
   * {
@@ -125,6 +134,89 @@
   .card-lift:hover {
     transform: translateY(-4px);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Neon-blue glow language — all driven by --glow-rgb (one token).     */
+  /* Soft glow = low-opacity ring + matching tinted shadow, never a hard  */
+  /* 100%-opacity outline. Smooth ease so hover in/out doesn't snap.      */
+
+  /* Reusable hover glow for any interactive surface (tiles, clickable rows).  */
+  .hover-glow {
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+  }
+  .hover-glow:hover {
+    border-color: rgba(var(--glow-rgb), 0.5);
+    box-shadow: 0 0 0 1px rgba(var(--glow-rgb), 0.25),
+      0 4px 20px rgba(var(--glow-rgb), 0.18);
+  }
+
+  /* Bordered/outline buttons: neon edge + soft shadow on hover (never solid    */
+  /* primary buttons — those keep their own fill). Transition lives on the      */
+  /* Button base so it eases smoothly.                                          */
+  .btn-glow:hover {
+    border-color: rgba(var(--glow-rgb), 0.55);
+    box-shadow: 0 0 0 1px rgba(var(--glow-rgb), 0.22),
+      0 2px 14px rgba(var(--glow-rgb), 0.18);
+  }
+
+  /* Interactive table / list rows: a lightweight token wash only. Box-shadow   */
+  /* rings render badly across <td> cells, so rows tint rather than ring —       */
+  /* same neon-blue token, just the background channel.                          */
+  .row-glow {
+    transition: background-color 0.15s ease;
+  }
+  .row-glow:hover {
+    background-color: rgba(var(--glow-rgb), 0.07);
+  }
+
+  /* Toggles / switches: a soft neon halo around the pill on hover — a single    */
+  /* low-opacity ring, keeps the small control legible, no heavy border.         */
+  .toggle-glow {
+    transition: box-shadow 0.2s ease, background-color 0.2s ease;
+  }
+  .toggle-glow:hover {
+    box-shadow: 0 0 0 3px rgba(var(--glow-rgb), 0.18);
+  }
+
+  /* Clickable boxes: any Card marked cursor-pointer gets the neon-blue    */
+  /* glow on hover, signalling "this goes somewhere / does something".     */
+  /* Uniform app-wide; the two-class selector outranks per-page tints.     */
+  .card-lift.cursor-pointer {
+    transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+  }
+  .card-lift.cursor-pointer:hover {
+    border-color: rgba(var(--glow-rgb), 0.5);
+    background-color: rgba(var(--glow-rgb), 0.04);
+    box-shadow: 0 0 0 1px rgba(var(--glow-rgb), 0.25),
+      0 8px 26px rgba(var(--glow-rgb), 0.2);
+  }
+
+  /* Glowing icon tile (GlowIcon component). Pale cyan brand fill + soft    */
+  /* cyan halo — the "hero icon" language. Single shadow pair, performant.  */
+  .icon-glow {
+    box-shadow: 0 0 0 1px hsl(var(--brand-cyan) / 0.25),
+      0 4px 16px -4px hsl(var(--brand-cyan) / 0.45);
+  }
+  .icon-glow-soft {
+    box-shadow: 0 3px 12px -4px hsl(var(--brand-cyan) / 0.35);
+  }
+
+  /* Sidebar (dark) — subtler treatment so the light tile doesn't clash.   */
+  /* Nav items glow on hover via the token; the active item gets a soft     */
+  /* outer halo alongside its neon left edge, and its icon a gentle glow.   */
+  .nav-item {
+    transition: background-color 0.2s ease, box-shadow 0.2s ease, color 0.2s ease;
+  }
+  .nav-item:hover {
+    box-shadow: inset 0 0 0 1px rgba(var(--glow-rgb), 0.3);
+  }
+  .nav-active {
+    box-shadow: inset 2px 0 0 0 hsl(var(--brand-cyan)),
+      0 0 14px -2px hsl(var(--brand-cyan) / 0.45);
+  }
+  .icon-active-glow {
+    filter: drop-shadow(0 0 5px hsl(var(--brand-cyan) / 0.6));
   }
 }
 

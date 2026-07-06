@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronsUpDown, MapPin, Building2 } from 'lucide-react'
+import { Check, ChevronsUpDown, MapPin, Building2, Plus } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useApp } from '@/context/AppContext'
-import { capabilitiesForRole } from '@/config/roles'
-import { LOCATIONS, ALL_LOCATIONS_ID, locationName } from '@/data/mockData'
+import { capabilitiesForRole, ROLES } from '@/config/roles'
+import { LOCATIONS, activeLocations, ALL_LOCATIONS_ID } from '@/data/mockData'
+import { AddLocationModal } from '@/components/locations/LocationManager'
 
 export default function LocationSwitcher() {
-  const { role, locationId, setLocation } = useApp()
+  const { role, locationId, setLocation, myLocations, locationsVersion } = useApp()
   const caps = capabilitiesForRole(role)
   const [open, setOpen] = useState(false)
+  const [addOpen, setAddOpen] = useState(false)
   const ref = useRef(null)
+  void locationsVersion  // re-render when a location is added/edited/deactivated
 
   useEffect(() => {
     function onClick(e) {
@@ -20,9 +23,15 @@ export default function LocationSwitcher() {
   }, [])
 
   const canSwitch = caps.switchLocations
+  const canAddLocation = role === ROLES.DIRECTOR
+  // Active branches only, restricted to what this user may access.
+  const activeLocs = activeLocations()
+  const branchList = myLocations && myLocations !== 'all' && Array.isArray(myLocations)
+    ? activeLocs.filter((l) => myLocations.includes(l.id))
+    : activeLocs
   const options = [
-    ...(caps.allLocations ? [{ id: ALL_LOCATIONS_ID, name: 'All locations', city: 'Company-wide' }] : []),
-    ...LOCATIONS,
+    ...(caps.allLocations && (myLocations === 'all' || !Array.isArray(myLocations)) ? [{ id: ALL_LOCATIONS_ID, name: 'All locations', city: 'Company-wide' }] : []),
+    ...branchList,
   ]
   const active = options.find((o) => o.id === locationId) || LOCATIONS[0]
   const isAll = locationId === ALL_LOCATIONS_ID
@@ -73,8 +82,15 @@ export default function LocationSwitcher() {
               {o.id === locationId && <Check className="h-4 w-4 shrink-0 text-primary" />}
             </button>
           ))}
+          {canAddLocation && (
+            <button onClick={() => { setOpen(false); setAddOpen(true) }} className="mt-1 flex w-full items-center gap-2.5 rounded-md border-t border-border/60 px-2.5 py-2 text-left text-sm text-brand-cyanText transition-colors hover:bg-accent">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-brand-cyan/10"><Plus className="h-3.5 w-3.5" /></span>
+              <span className="font-medium">Add location</span>
+            </button>
+          )}
         </div>
       )}
+      {addOpen && <AddLocationModal onClose={() => setAddOpen(false)} />}
     </div>
   )
 }

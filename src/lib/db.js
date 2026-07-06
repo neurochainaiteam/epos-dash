@@ -198,6 +198,162 @@ export async function fetchOrders(locationId) {
   )
 }
 
+// Sales aggregated from real dated ORDER rows across an arbitrary window.
+// Returns { revenue, orders, aov, byDay:[{date,revenue,orders}], hasData }.
+// REAL where the orders table holds rows in range; hasData=false when empty.
+export async function fetchSalesInRange(locationId, startDate, endDate) {
+  let q = supabase
+    .from('orders')
+    .select('location_id, date, total, qty')
+    .gte('date', startDate)
+    .lte('date', endDate)
+  if (locationId !== ALL_LOCATIONS_ID) q = q.eq('location_id', locationId)
+
+  const { data, error } = await q
+  if (error) return err(error)
+
+  const rows = data || []
+  const revenue = rows.reduce((s, o) => s + Number(o.total || 0), 0)
+  const orders = rows.length
+  const byDayMap = {}
+  rows.forEach((o) => {
+    const d = (byDayMap[o.date] ||= { date: o.date, revenue: 0, orders: 0 })
+    d.revenue += Number(o.total || 0)
+    d.orders += 1
+  })
+  const byDay = Object.values(byDayMap).sort((a, b) => (a.date < b.date ? -1 : 1))
+  return ok({ revenue, orders, aov: orders ? revenue / orders : 0, byDay, hasData: orders > 0 })
+}
+
+// Per-location sales for the branch-comparison view. Keyed by location_id.
+export async function fetchSalesByLocationInRange(startDate, endDate) {
+  const { data, error } = await supabase
+    .from('orders')
+    .select('location_id, total')
+    .gte('date', startDate)
+    .lte('date', endDate)
+  if (error) return err(error)
+  const map = {}
+  ;(data || []).forEach((o) => {
+    const m = (map[o.location_id] ||= { location_id: o.location_id, revenue: 0, orders: 0 })
+    m.revenue += Number(o.total || 0)
+    m.orders += 1
+  })
+  return ok(map)
+}
+
+// Waste cost aggregated from real dated WASTE rows across a window.
+// Returns { total, entries, byLocation:{ [id]: cost } }.
+export async function fetchWasteInRange(locationId, startDate, endDate) {
+  let q = supabase
+    .from('waste_log')
+    .select('location_id, date, cost')
+    .gte('date', startDate)
+    .lte('date', endDate)
+  if (locationId !== ALL_LOCATIONS_ID) q = q.eq('location_id', locationId)
+
+  const { data, error } = await q
+  if (error) return err(error)
+  const rows = data || []
+  const byLocation = {}
+  const dayMap = {}
+  rows.forEach((w) => {
+    byLocation[w.location_id] = (byLocation[w.location_id] || 0) + Number(w.cost || 0)
+    dayMap[w.date] = (dayMap[w.date] || 0) + Number(w.cost || 0)
+  })
+  return ok({
+    total: rows.reduce((s, w) => s + Number(w.cost || 0), 0),
+    entries: rows.length,
+    byLocation,
+    byDay: Object.entries(dayMap).map(([date, amount]) => ({ date, amount })).sort((a, b) => (a.date < b.date ? -1 : 1)),
+  })
+}
+
+// Overheads/expenses aggregated from real dated EXPENSE rows across a window.
+// Returns { total, byCategory:[{category,amount}], byLocation:{[id]:amount},
+//   byDay:[{date,amount}], entries }.
+export async function fetchExpensesInRange(locationId, startDate, endDate) {
+  let q = supabase
+    .from('expenses')
+    .select('location_id, date, category, amount')
+    .gte('date', startDate)
+    .lte('date', endDate)
+  if (locationId !== ALL_LOCATIONS_ID) q = q.eq('location_id', locationId)
+
+  const { data, error } = await q
+  if (error) return err(error)
+  const rows = data || []
+  const catMap = {}
+  const locMap = {}
+  const dayMap = {}
+  rows.forEach((e) => {
+    const amt = Number(e.amount || 0)
+    catMap[e.category] = (catMap[e.category] || 0) + amt
+    locMap[e.location_id] = (locMap[e.location_id] || 0) + amt
+    dayMap[e.date] = (dayMap[e.date] || 0) + amt
+  })
+  return ok({
+    total: rows.reduce((s, e) => s + Number(e.amount || 0), 0),
+    byCategory: Object.entries(catMap).map(([category, amount]) => ({ category, amount })).sort((a, b) => b.amount - a.amount),
+    byLocation: locMap,
+    byDay: Object.entries(dayMap).map(([date, amount]) => ({ date, amount })).sort((a, b) => (a.date < b.date ? -1 : 1)),
+    entries: rows.length,
+  })
+}
+
+// Today's snapshot per branch (for the branch comparison labour column).
+// Keyed by location_id → { revenue, cogs, labour, overheads, order_count }.
+export async function fetchSnapshotsByLocation() {
+  const { data, error } = await supabase
+    .from('daily_snapshots')
+    .select('location_id, revenue, cogs, labour, overheads, order_count')
+    .eq('date', TODAY)
+  if (error) return err(error)
+  const map = {}
+  ;(data || []).forEach((s) => {
+    map[s.location_id] = {
+      revenue: Number(s.revenue), cogs: Number(s.cogs), labour: Number(s.labour),
+      overheads: Number(s.overheads), order_count: s.order_count,
+    }
+  })
+  return ok(map)
+}
+
+// Orders across a date window (Monday→Sunday), for the weekly Recommendations
+// build. Same row shape as fetchOrders but keeps `date` and is not pinned to
+// TODAY. Real, timestamped data where the DB has it; returns [] otherwise.
+export async function fetchOrdersForWeek(locationId, startDate, endDate) {
+  let q = supabase
+    .from('orders')
+    .select('id, location_id, reference, date, time, items, qty, total, payment, channel')
+    .gte('date', startDate)
+    .lte('date', endDate)
+    .order('date', { ascending: false })
+    .order('time', { ascending: false })
+  if (locationId !== ALL_LOCATIONS_ID) q = q.eq('location_id', locationId)
+
+  const { data, error } = await q
+  if (error) return err(error)
+
+  return ok(
+    (data || []).map((o) => {
+      const locRow = LOCATIONS.find((l) => l.id === o.location_id)
+      return {
+        id:       o.reference,
+        date:     o.date,
+        time:     o.time?.slice(0, 5) ?? '',
+        items:    o.items,
+        qty:      o.qty,
+        total:    Number(o.total),
+        payment:  o.payment,
+        channel:  o.channel,
+        location: locRow?.name ?? o.location_id,
+        _uuid:    o.id,
+      }
+    }),
+  )
+}
+
 export async function insertOrder(locationId, order) {
   const { data, error } = await supabase
     .from('orders')
@@ -265,6 +421,26 @@ export async function fetchLabourTrend(locationId) {
 // INVENTORY
 // ---------------------------------------------------------------------------
 
+// Map a raw inventory_items DB row to the shape the UI renders. Shared by
+// fetchInventory and by optimistic insert/update so they never drift.
+export function mapInventoryRow(i) {
+  const locRow = LOCATIONS.find((l) => l.id === i.location_id)
+  return {
+    id:           i.id,
+    name:         i.name,
+    category:     i.category || '',
+    unit:         i.unit,
+    inStock:      Number(i.in_stock),
+    par:          Number(i.par),
+    cost:         Number(i.cost),
+    supplier:     i.supplier_name,
+    location:     locRow?.name ?? i.location_id,
+    // Explicit threshold if set, else fall back to the old 40%-of-par heuristic.
+    reorderPoint: i.reorder_point != null ? Number(i.reorder_point) : Math.round(Number(i.par) * 0.4),
+    value:        Math.round(Number(i.in_stock) * Number(i.cost) * 100) / 100,
+  }
+}
+
 export async function fetchInventory(locationId) {
   let q = supabase
     .from('inventory_items')
@@ -275,30 +451,20 @@ export async function fetchInventory(locationId) {
   const { data, error } = await q
   if (error) return err(error)
 
-  return ok(
-    (data || []).map((i) => {
-      const locRow = LOCATIONS.find((l) => l.id === i.location_id)
-      return {
-        id:           i.id,
-        name:         i.name,
-        unit:         i.unit,
-        inStock:      Number(i.in_stock),
-        par:          Number(i.par),
-        cost:         Number(i.cost),
-        supplier:     i.supplier_name,
-        location:     locRow?.name ?? i.location_id,
-        reorderPoint: Math.round(Number(i.par) * 0.4),
-        value:        Math.round(Number(i.in_stock) * Number(i.cost) * 100) / 100,
-      }
-    }),
-  )
+  return ok((data || []).map(mapInventoryRow))
 }
 
 export async function updateInventoryItem(id, patch) {
   const dbPatch = {}
-  if (patch.inStock  !== undefined) dbPatch.in_stock      = patch.inStock
-  if (patch.par      !== undefined) dbPatch.par            = patch.par
-  if (patch.cost     !== undefined) dbPatch.cost           = patch.cost
+  if (patch.name       !== undefined) dbPatch.name           = patch.name
+  if (patch.inStock    !== undefined) dbPatch.in_stock      = patch.inStock
+  if (patch.par        !== undefined) dbPatch.par            = patch.par
+  if (patch.cost       !== undefined) dbPatch.cost           = patch.cost
+  if (patch.category   !== undefined) dbPatch.category       = patch.category
+  if (patch.unit       !== undefined) dbPatch.unit           = patch.unit
+  if (patch.supplier   !== undefined) dbPatch.supplier_name  = patch.supplier
+  if (patch.reorderPoint !== undefined) dbPatch.reorder_point = patch.reorderPoint
+  if (patch.updatedBy  !== undefined) dbPatch.updated_by     = patch.updatedBy
   dbPatch.updated_at = new Date().toISOString()
 
   const { data, error } = await supabase
@@ -310,6 +476,161 @@ export async function updateInventoryItem(id, patch) {
   return { data, error }
 }
 
+export async function insertInventoryItem(locationId, item, userId) {
+  const id = locationId === ALL_LOCATIONS_ID ? LOCATIONS[0].id : locationId
+  const row = {
+    location_id:   id,
+    name:          item.name,
+    category:      item.category || null,
+    unit:          item.unit || 'each',
+    in_stock:      item.inStock ?? 0,
+    par:           item.par ?? 0,
+    cost:          item.cost ?? 0,
+    supplier_name: item.supplier || '',
+    updated_by:    userId || null,
+  }
+  // Only send reorder_point when explicitly set, so the insert still works
+  // against schemas that don't have the column yet.
+  if (item.reorderPoint != null) row.reorder_point = item.reorderPoint
+  const { data, error } = await supabase.from('inventory_items').insert(row).select().single()
+  return { data, error }
+}
+
+export async function deleteInventoryItem(id) {
+  const { error } = await supabase.from('inventory_items').delete().eq('id', id)
+  return { error }
+}
+
+export async function fetchDistinctCategories(locationId) {
+  let q = supabase
+    .from('inventory_items')
+    .select('category')
+    .not('category', 'is', null)
+  if (locationId !== ALL_LOCATIONS_ID) q = q.eq('location_id', locationId)
+  const { data, error } = await q
+  if (error) return err(error)
+  const cats = [...new Set((data || []).map((r) => r.category).filter(Boolean))].sort()
+  return ok(cats)
+}
+
+export async function fetchAllSuppliers() {
+  const { data, error } = await supabase
+    .from('suppliers')
+    .select('name, email, phone, lead_days, account_ref')
+    .order('name')
+  if (error) return err(error)
+  return ok(
+    (data || []).map((s) => ({
+      name:       s.name,
+      email:      s.email,
+      phone:      s.phone,
+      leadDays:   s.lead_days,
+      accountRef: s.account_ref,
+    })),
+  )
+}
+
+export async function insertSupplier(supplier) {
+  const { data, error } = await supabase
+    .from('suppliers')
+    .insert({
+      name:        supplier.name,
+      email:       supplier.email || '',
+      phone:       supplier.phone || '',
+      lead_days:   supplier.leadDays ?? 3,
+      account_ref: supplier.accountRef || '',
+    })
+    .select()
+    .single()
+  return { data, error }
+}
+
+// ---------------------------------------------------------------------------
+// INVENTORY BATCHES (lots) — expiry tracking + FIFO rotation
+// Each batch belongs to an inventory_item; inventory_items.in_stock is kept in
+// sync as SUM(batch.qty) by a DB trigger (see migrations/0001_inventory_batches).
+// ---------------------------------------------------------------------------
+
+function mapBatchRow(b) {
+  return {
+    id:           b.id,
+    itemId:       b.item_id,
+    qty:          Number(b.qty),
+    expiryDate:   b.expiry_date,        // 'YYYY-MM-DD' | null
+    receivedDate: b.received_date,
+    cost:         b.cost != null ? Number(b.cost) : null,
+    supplier:     b.supplier_name || '',
+    note:         b.note || '',
+  }
+}
+
+// Batches for one item, oldest-expiry first (nulls last), then oldest received.
+export async function fetchBatches(itemId) {
+  const { data, error } = await supabase
+    .from('inventory_batches')
+    .select('*')
+    .eq('item_id', itemId)
+    .order('expiry_date', { ascending: true, nullsFirst: false })
+    .order('received_date', { ascending: true })
+  if (error) return err(error)
+  return ok((data || []).map(mapBatchRow))
+}
+
+// All batches across a location (for per-item expiry summaries on the table).
+export async function fetchBatchesForLocation(locationId) {
+  let q = supabase
+    .from('inventory_batches')
+    .select('*')
+    .order('expiry_date', { ascending: true, nullsFirst: false })
+    .order('received_date', { ascending: true })
+  if (locationId !== ALL_LOCATIONS_ID) q = q.eq('location_id', locationId)
+  const { data, error } = await q
+  if (error) return err(error)
+  return ok((data || []).map(mapBatchRow))
+}
+
+// Add a batch (a received delivery). The trigger bumps the item's total stock.
+export async function addBatch(itemId, locationId, batch) {
+  const id = locationId === ALL_LOCATIONS_ID ? LOCATIONS[0].id : locationId
+  const row = {
+    item_id:       itemId,
+    location_id:   id,
+    qty:           batch.qty ?? 0,
+    received_date: batch.receivedDate || TODAY,
+    note:          batch.note || '',
+  }
+  if (batch.expiryDate)                         row.expiry_date   = batch.expiryDate
+  if (batch.cost != null && batch.cost !== '')  row.cost          = batch.cost
+  if (batch.supplier)                           row.supplier_name = batch.supplier
+  const { data, error } = await supabase.from('inventory_batches').insert(row).select().single()
+  return { data, error }
+}
+
+export async function updateBatch(id, patch) {
+  const p = {}
+  if (patch.qty          !== undefined) p.qty           = patch.qty
+  if (patch.expiryDate   !== undefined) p.expiry_date   = patch.expiryDate || null
+  if (patch.receivedDate !== undefined) p.received_date = patch.receivedDate
+  if (patch.cost         !== undefined) p.cost          = patch.cost === '' ? null : patch.cost
+  if (patch.supplier     !== undefined) p.supplier_name = patch.supplier
+  if (patch.note         !== undefined) p.note          = patch.note
+  p.updated_at = new Date().toISOString()
+  const { data, error } = await supabase.from('inventory_batches').update(p).eq('id', id).select().single()
+  return { data, error }
+}
+
+export async function deleteBatch(id) {
+  const { error } = await supabase.from('inventory_batches').delete().eq('id', id)
+  return { error }
+}
+
+// FIFO depletion via the DB function — removes `amount`, oldest-expiry first,
+// across batches atomically. Returns the amount actually removed.
+export async function depleteStock(itemId, amount) {
+  const { data, error } = await supabase.rpc('deplete_item_stock', { p_item: itemId, p_amount: amount })
+  return { data, error }
+}
+
 // ---------------------------------------------------------------------------
 // RECIPES
 // ---------------------------------------------------------------------------
@@ -317,7 +638,7 @@ export async function updateInventoryItem(id, patch) {
 export async function fetchRecipes(locationId) {
   let q = supabase
     .from('recipes')
-    .select('*, location_id')
+    .select('*, recipe_ingredients(inventory_item_id, qty, recipe_unit, position)')
     .order('dish')
   if (locationId !== ALL_LOCATIONS_ID) q = q.eq('location_id', locationId)
 
@@ -329,11 +650,25 @@ export async function fetchRecipes(locationId) {
       const locRow = LOCATIONS.find((l) => l.id === r.location_id)
       const price       = Number(r.price)
       const portionCost = Number(r.portion_cost)
+      // Reconstruct the linked-ingredient shape the costing engine expects.
+      // name/invUnit/invCost are resolved live from inventory (matched by
+      // itemId), so we only carry the stable link fields here.
+      const linked = (r.recipe_ingredients || [])
+        .slice()
+        .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+        .map((l) => ({ itemId: l.inventory_item_id, qty: Number(l.qty) || 0, recipeUnit: l.recipe_unit || '', position: l.position ?? 0 }))
       return {
+        id:           r.id,
+        locationId:   r.location_id,
         dish:         r.dish,
         price,
         portionCost,
         ingredients:  r.ingredients || [],
+        category:     r.category || '',
+        allergens:    r.allergens || [],
+        dietary:      r.dietary || [],
+        targetMargin: r.target_margin_pct == null ? null : Number(r.target_margin_pct),
+        linked,
         location:     locRow?.name ?? r.location_id,
         margin:       price ? ((price - portionCost) / price) * 100 : 0,
         foodCostPct:  price ? (portionCost / price) * 100 : 0,
@@ -615,14 +950,15 @@ export async function fetchExpenses(locationId) {
     (data || []).map((e) => {
       const locRow = LOCATIONS.find((l) => l.id === e.location_id)
       return {
-        id:       e.id,
-        ref:      e.reference,
-        date:     e.date,
-        category: e.category,
-        vendor:   e.vendor,
-        amount:   Number(e.amount),
-        note:     e.note,
-        location: locRow?.name ?? e.location_id,
+        id:        e.id,
+        ref:       e.reference,
+        date:      e.date,
+        category:  e.category,
+        vendor:    e.vendor,
+        amount:    Number(e.amount),
+        note:      e.note,
+        location:  locRow?.name ?? e.location_id,
+        recurring: !!e.recurring,
       }
     }),
   )
@@ -665,6 +1001,92 @@ export async function upsertExpense(locationId, expense) {
     .select()
     .single()
   return { data, error }
+}
+
+// --- Recurring expenses (0010) — MATERIALISED as real rows -------------------
+// A recurring expense is written as one real expenses row per occurrence, all
+// sharing a recurrence_id, so P&L/Analytics (which read the same table) count
+// them automatically with no separate virtual layer. Rows are generated from
+// startDate through a bounded forward horizon.
+
+const expDateStr = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+function recurrenceDates(startDate, period) {
+  const out = []
+  const start = new Date(`${startDate}T00:00:00`)
+  if (Number.isNaN(start.getTime())) return out
+  // Horizon: monthly → 12 months past today; annual → 3 years past today.
+  const now = new Date()
+  const horizon = period === 'annual'
+    ? new Date(now.getFullYear() + 3, now.getMonth(), now.getDate())
+    : new Date(now.getFullYear(), now.getMonth() + 12, now.getDate())
+  const end = new Date(Math.max(start.getTime(), horizon.getTime()))
+  const d = new Date(start)
+  let guard = 0
+  while (d <= end && guard++ < 120) {
+    out.push(expDateStr(d))
+    if (period === 'annual') d.setFullYear(d.getFullYear() + 1)
+    else d.setMonth(d.getMonth() + 1)
+  }
+  return out
+}
+
+export async function insertRecurringExpense(locationId, expense) {
+  const id = locationId === ALL_LOCATIONS_ID ? LOCATIONS[0].id : locationId
+  const recurrenceId = (() => { try { return crypto.randomUUID() } catch { return `${Date.now()}-${Math.round(Math.random() * 1e9)}` } })()
+  const period = expense.period === 'annual' ? 'annual' : 'monthly'
+  const dates = recurrenceDates(expense.startDate || expense.date, period)
+  if (!dates.length) return { data: null, error: { message: 'No occurrence dates generated' } }
+  const rows = dates.map((date) => ({
+    location_id:       id,
+    reference:         expense.ref || '',
+    date,
+    category:          expense.category,
+    vendor:            expense.vendor,
+    amount:            expense.amount,
+    note:              expense.note || '',
+    recurring:         true,
+    recurrence_period: period,
+    recurrence_id:     recurrenceId,
+  }))
+  const { data, error } = await supabase.from('expenses').insert(rows).select()
+  return { data, error, recurrenceId, count: rows.length }
+}
+
+// Group materialised recurring rows into series (one entry per recurrence_id).
+export async function fetchRecurringSeries(locationId) {
+  let q = supabase.from('expenses')
+    .select('recurrence_id, recurrence_period, category, vendor, amount, date, location_id')
+    .eq('recurring', true)
+  if (locationId !== ALL_LOCATIONS_ID) q = q.eq('location_id', locationId)
+  const { data, error } = await q
+  if (error) return err(error)
+  const today = expDateStr(new Date())
+  const map = new Map()
+  ;(data || []).forEach((r) => {
+    const key = r.recurrence_id
+    if (!key) return
+    const locRow = LOCATIONS.find((l) => l.id === r.location_id)
+    const s = map.get(key) || { recurrenceId: key, period: r.recurrence_period, category: r.category, vendor: r.vendor, amount: Number(r.amount), location: locRow?.name ?? r.location_id, count: 0, future: 0 }
+    s.count += 1
+    if (r.date > today) s.future += 1
+    map.set(key, s)
+  })
+  // active = has at least one future-dated occurrence still on the books.
+  return ok([...map.values()].map((s) => ({ ...s, active: s.future > 0 })))
+}
+
+// Stop a series: remove future-dated occurrences, keep the historical record.
+export async function stopRecurringSeries(recurrenceId) {
+  const today = expDateStr(new Date())
+  const { error } = await supabase.from('expenses').delete().eq('recurrence_id', recurrenceId).gt('date', today)
+  return { error }
+}
+
+// Delete a series entirely (every occurrence, past and future).
+export async function deleteRecurringSeries(recurrenceId) {
+  const { error } = await supabase.from('expenses').delete().eq('recurrence_id', recurrenceId)
+  return { error }
 }
 
 export async function deleteExpense(id) {
@@ -1051,4 +1473,136 @@ export async function deletePermissionOverride(role, pageKey) {
     .eq('role', role)
     .eq('page_key', pageKey)
   return { error }
+}
+
+// --- Role-level permission_overrides: reset all (for resetPermissions) --------
+export async function clearPermissionOverrides() {
+  const { error } = await supabase.from('permission_overrides').delete().not('role', 'is', null)
+  return { error }
+}
+
+// --- Per-user permission overrides (0002: user_permission_overrides) ----------
+export async function fetchUserPermissionOverrides() {
+  const { data, error } = await supabase.from('user_permission_overrides').select('user_id, perm_key, allowed')
+  if (error) return err(error)
+  const map = {}
+  ;(data || []).forEach(({ user_id, perm_key, allowed }) => {
+    if (!map[user_id]) map[user_id] = {}
+    map[user_id][perm_key] = allowed
+  })
+  return ok(map)
+}
+export async function upsertUserPermissionOverride(userId, permKey, allowed) {
+  const { error } = await supabase.from('user_permission_overrides')
+    .upsert({ user_id: userId, perm_key: permKey, allowed }, { onConflict: 'user_id,perm_key' })
+  return { error }
+}
+export async function deleteUserPermissionOverride(userId, permKey) {
+  const { error } = await supabase.from('user_permission_overrides').delete().eq('user_id', userId).eq('perm_key', permKey)
+  return { error }
+}
+
+// --- Profiles: status + branch access (0013) ---------------------------------
+export async function updateProfileStatus(userId, status) {
+  const { error } = await supabase.from('profiles').update({ status }).eq('id', userId)
+  return { error }
+}
+export async function updateProfileLocationAccess(userId, locationAccess) {
+  // 'all' / default → null; an explicit branch list → the array.
+  const value = locationAccess === 'all' || locationAccess == null ? null : locationAccess
+  const { error } = await supabase.from('profiles').update({ location_access: value }).eq('id', userId)
+  return { error }
+}
+
+// --- User invites (0013: user_invites) ---------------------------------------
+export async function fetchUserInvites() {
+  const { data, error } = await supabase.from('user_invites').select('*').eq('status', 'invited').order('created_at', { ascending: false })
+  if (error) return err(error)
+  return ok((data || []).map((i) => ({ id: i.id, name: i.name, email: i.email, role: i.role, locations: i.location_access || 'all', invited: true })))
+}
+export async function insertUserInvite(invite) {
+  const row = {
+    email: invite.email, name: invite.name, role: invite.role || 'staff',
+    location_access: invite.locations === 'all' || invite.locations == null ? null : invite.locations,
+  }
+  const { data, error } = await supabase.from('user_invites').insert(row).select().single()
+  return { data, error }
+}
+export async function deleteUserInvite(id) {
+  const { error } = await supabase.from('user_invites').delete().eq('id', id)
+  return { error }
+}
+
+// Send a REAL invite via the `invite-user` Edge Function (service-role stays
+// server-side). Supabase emails the person a link to set their own password.
+// Returns { ok, error }. `error` is a friendly string when the function rejects
+// (e.g. duplicate email, not deployed yet). `locations` is the app's array/'all';
+// we pass the first branch as the primary location_id ('all'/director → null).
+export async function inviteUser({ name, email, role, locations }) {
+  const location_id = locations === 'all' || locations == null ? null
+    : (Array.isArray(locations) ? locations[0] : locations) || null
+  const redirectTo = typeof window !== 'undefined' ? `${window.location.origin}/set-password` : undefined
+  try {
+    const { data, error } = await supabase.functions.invoke('invite-user', {
+      body: { name, email, role, location_id, redirectTo },
+    })
+    if (error) {
+      // Edge Functions return non-2xx as a FunctionsHttpError; dig out our JSON message.
+      let msg = error.message
+      try { const ctx = await error.context?.json?.(); if (ctx?.error) msg = ctx.error } catch { /* keep msg */ }
+      return { ok: false, error: msg }
+    }
+    if (data?.error) return { ok: false, error: data.error }
+    return { ok: true, data }
+  } catch (e) {
+    return { ok: false, error: e?.message || 'Invite service unavailable' }
+  }
+}
+
+// --- Organizations / NeuroChain platform admin (Phase 3) ---------------------
+// A platform admin can read every org (RLS); a client user only sees their own.
+export async function fetchOrganizations() {
+  const { data, error } = await supabase
+    .from('organizations').select('id, name, slug, plan, status, created_at')
+    .order('created_at', { ascending: true })
+  if (error) return err(error)
+  return ok(data || [])
+}
+export async function fetchOrgName(orgId) {
+  if (!orgId) return null
+  const { data } = await supabase.from('organizations').select('name').eq('id', orgId).maybeSingle()
+  return data?.name || null
+}
+// Create a whole new client via the secure provision-client Edge Function.
+export async function provisionClient(payload) {
+  try {
+    const { data, error } = await supabase.functions.invoke('provision-client', { body: payload })
+    if (error) {
+      let msg = error.message
+      try { const ctx = await error.context?.json?.(); if (ctx?.error) msg = ctx.error } catch { /* keep msg */ }
+      return { ok: false, error: msg }
+    }
+    if (data?.error) return { ok: false, error: data.error }
+    return { ok: true, data }
+  } catch (e) { return { ok: false, error: e?.message || 'Provisioning service unavailable' } }
+}
+
+// Every user/profile (id, name, role, job title, location) for the User
+// Permissions staff list. Director-readable via the "director read all" RLS
+// policy on profiles. Falls back to an empty list on error.
+export async function fetchAllProfiles() {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('id, name, role, job_title, location_id')
+    .order('role', { ascending: false })   // director, staff, manager (text desc) — re-sorted in UI
+  if (error) return err(error)
+  return ok(
+    (data || []).map((p) => ({
+      id:          p.id,
+      name:        p.name,
+      role:        p.role,
+      jobTitle:    p.job_title || '',
+      locationId:  p.location_id || null,
+    })),
+  )
 }

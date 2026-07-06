@@ -2,7 +2,7 @@ import { NavLink } from 'react-router-dom'
 import {
   LayoutDashboard, ReceiptText, TrendingUp, Package, CookingPot, Trash2, Users,
   CalendarDays, ListChecks, BookMarked, BarChart3, Sparkles, CreditCard, Settings,
-  LineChart, MessageSquare, Wallet, Plug, ShieldCheck,
+  LineChart, MessageSquare, Wallet, Plug, ShieldCheck, UsersRound,
   LogOut, X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -15,7 +15,7 @@ import LocationSwitcher from './LocationSwitcher'
 const ICONS = {
   LayoutDashboard, ReceiptText, TrendingUp, Package, CookingPot, Trash2, Users,
   CalendarDays, ListChecks, BookMarked, BarChart3, Sparkles, CreditCard, Settings,
-  LineChart, MessageSquare, Wallet, Plug, ShieldCheck,
+  LineChart, MessageSquare, Wallet, Plug, ShieldCheck, UsersRound,
 }
 
 function NavItem({ page, onNavigate }) {
@@ -26,7 +26,7 @@ function NavItem({ page, onNavigate }) {
       onClick={onNavigate}
       className={({ isActive }) =>
         cn(
-          'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
+          'nav-item flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium',
           isActive
             ? 'nav-active text-white'
             : 'text-sidebar-foreground hover:bg-white/5 hover:text-white',
@@ -35,7 +35,7 @@ function NavItem({ page, onNavigate }) {
     >
       {({ isActive }) => (
         <>
-          <Icon className={cn('h-[18px] w-[18px] shrink-0', isActive && 'text-sidebar-accent')} />
+          <Icon className={cn('h-[18px] w-[18px] shrink-0', isActive && 'text-sidebar-accent icon-active-glow')} />
           <span className="truncate">{page.label}</span>
         </>
       )}
@@ -44,7 +44,7 @@ function NavItem({ page, onNavigate }) {
 }
 
 export default function Sidebar({ onNavigate, onClose }) {
-  const { role, profile, signOut, pagesForRole } = useApp()
+  const { role, profile, signOut, pagesForRole, isPlatformAdmin } = useApp()
   const mainPages = pagesForRole('main')
   const adminPages = pagesForRole('admin')
   const capitalise = (str) => str.charAt(0).toUpperCase() + str.slice(1)
@@ -80,6 +80,12 @@ export default function Sidebar({ onNavigate, onClose }) {
 
       {/* Nav */}
       <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-2">
+        {isPlatformAdmin && (
+          <>
+            <NavItem page={{ key: 'clients', label: 'Clients', path: '/clients', icon: 'UsersRound' }} onNavigate={onNavigate} />
+            <div className="my-2 border-t border-white/10" />
+          </>
+        )}
         {mainPages.map((page) => (
           <NavItem key={page.key} page={page} onNavigate={onNavigate} />
         ))}
