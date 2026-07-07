@@ -15,7 +15,7 @@ const TableBody = forwardRef((props, ref) => <tbody ref={ref} {...props} />)
 TableBody.displayName = 'TableBody'
 
 const TableRow = forwardRef(({ className, ...props }, ref) => (
-  <tr ref={ref} className={cn('border-b transition-colors hover:bg-muted/40', className)} {...props} />
+  <tr ref={ref} className={cn('row-glow border-b', className)} {...props} />
 ))
 TableRow.displayName = 'TableRow'
 

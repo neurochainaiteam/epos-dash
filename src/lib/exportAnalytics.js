@@ -11,32 +11,23 @@ const HEADER_VIOLET = [29, 1, 77] // #1D014D
 const CYAN = [5, 215, 238] // #05D7EE
 const SILVER = [225, 225, 225] // #E1E1E1
 
-// Brain-circuit brand mark in solid Neon Cyan, no backdrop, sits on the violet band.
-const LOGO_SVG = `<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" fill="none">
-<path d="M32 12c-4.4-3.2-11-2.6-14.2 1.6-3 .2-5.6 2.3-6.2 5.3-2.8 1.2-4.4 4.2-3.6 7.1-2 2.2-2.3 5.5-.6 8 .1 3.4 2.6 6.3 6 6.9 1.4 3.4 5 5.4 8.6 4.7 2.4 2.6 6.4 3 9.2 1V12Z" stroke="#05D7EE" stroke-width="2.4" stroke-linejoin="round"/>
-<path d="M32 12c4.4-3.2 11-2.6 14.2 1.6 3 .2 5.6 2.3 6.2 5.3 2.8 1.2 4.4 4.2 3.6 7.1 2 2.2 2.3 5.5.6 8-.1 3.4-2.6 6.3-6 6.9-1.4 3.4-5 5.4-8.6 4.7-2.4 2.6-6.4 3-9.2 1V12Z" stroke="#05D7EE" stroke-width="2.4" stroke-linejoin="round"/>
-<path d="M32 12v40" stroke="#05D7EE" stroke-width="2.4" stroke-linecap="round"/>
-<g fill="#05D7EE"><circle cx="19" cy="30" r="2.3"/><circle cx="25" cy="22" r="2.3"/><circle cx="40" cy="26" r="2.3"/><circle cx="44" cy="42" r="2.3"/></g>
-</svg>`
-
-function svgToPngDataUrl(svg, size = 96) {
+// Real brand mark (same asset as the sidebar), rasterised onto a transparent
+// square so it sits cleanly on the violet header band.
+function logoToPngDataUrl(src, size = 96) {
   return new Promise((resolve, reject) => {
-    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
     const img = new Image()
     img.onload = () => {
       const c = document.createElement('canvas')
       c.width = size
       c.height = size
-      c.getContext('2d').drawImage(img, 0, 0, size, size)
-      URL.revokeObjectURL(url)
+      const scale = Math.min(size / img.width, size / img.height)
+      const w = img.width * scale
+      const h = img.height * scale
+      c.getContext('2d').drawImage(img, (size - w) / 2, (size - h) / 2, w, h)
       resolve(c.toDataURL('image/png'))
     }
-    img.onerror = (e) => {
-      URL.revokeObjectURL(url)
-      reject(e)
-    }
-    img.src = url
+    img.onerror = reject
+    img.src = src
   })
 }
 
@@ -97,7 +88,8 @@ export async function exportAnalytics({ format, node, location, date }) {
   pdf.rect(0, headerH, pageW, 2, 'F')
 
   try {
-    const logoPng = await svgToPngDataUrl(LOGO_SVG, 96)
+    const { default: logoIcon } = await import('@/assets/neurochain-logo-icon.png')
+    const logoPng = await logoToPngDataUrl(logoIcon, 96)
     pdf.addImage(logoPng, 'PNG', 28, 17, 38, 38)
   } catch {
     /* logo is decorative — skip if rasterising fails */

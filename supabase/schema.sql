@@ -196,11 +196,16 @@ create table if not exists public.inventory_items (
   in_stock      numeric(10,3) not null default 0,
   par           numeric(10,3) not null default 0,
   cost          numeric(8,4) not null default 0,
+  category      text,
   supplier_name text not null default '',
+  updated_by    uuid references auth.users(id),
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now(),
   unique (location_id, name)
 );
+
+-- Explicit reorder threshold; when null the app falls back to round(par * 0.4).
+alter table public.inventory_items add column if not exists reorder_point numeric(10,3);
 
 alter table public.inventory_items enable row level security;
 create policy "inventory_items: authenticated read"
@@ -213,6 +218,80 @@ create policy "inventory_items: manager+ write"
       where p.id = auth.uid() and p.role in ('manager', 'director')
     )
   );
+
+
+-- =============================================================================
+-- INVENTORY BATCHES (lots) — many per item, with expiry + FIFO rotation.
+-- inventory_items.in_stock is kept as SUM(batches.qty) by trigger.
+-- (Mirrors migration 0001; the one-off backfill lives only in that migration.)
+-- =============================================================================
+create table if not exists public.inventory_batches (
+  id            uuid primary key default gen_random_uuid(),
+  item_id       uuid not null references public.inventory_items(id) on delete cascade,
+  location_id   text not null references public.locations(id),   -- mirrors the item's location
+  qty           numeric(10,3) not null default 0 check (qty >= 0),
+  expiry_date   date,                          -- null = non-perishable / unknown
+  received_date date not null default current_date,
+  cost          numeric(8,4),                  -- optional per-delivery unit cost
+  supplier_name text,                          -- optional per-delivery supplier
+  note          text not null default '',
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+
+create index if not exists inventory_batches_item_idx        on public.inventory_batches (item_id);
+create index if not exists inventory_batches_item_expiry_idx on public.inventory_batches (item_id, expiry_date);
+
+alter table public.inventory_batches enable row level security;
+
+create policy "inventory_batches: authenticated read"
+  on public.inventory_batches for select to authenticated using (true);
+
+create policy "inventory_batches: manager+ write"
+  on public.inventory_batches for all to authenticated
+  using (
+    exists (select 1 from public.profiles p
+            where p.id = auth.uid() and p.role in ('manager', 'director'))
+  );
+
+-- Keep inventory_items.in_stock = SUM(batches.qty), maintained by trigger.
+create or replace function public.recompute_item_stock() returns trigger language plpgsql security definer as $func$
+declare target uuid := coalesce(new.item_id, old.item_id);
+begin
+  update public.inventory_items i
+     set in_stock   = coalesce((select sum(b.qty) from public.inventory_batches b
+                                where b.item_id = target), 0),
+         updated_at = now()
+   where i.id = target;
+  return null;
+end;
+$func$;
+
+drop trigger if exists trg_inventory_batch_stock on public.inventory_batches;
+create trigger trg_inventory_batch_stock
+  after insert or update or delete on public.inventory_batches
+  for each row execute function public.recompute_item_stock();
+
+-- FIFO depletion — draw down oldest-expiry batch first.
+create or replace function public.deplete_item_stock(p_item uuid, p_amount numeric) returns numeric language plpgsql security definer as $deplete$
+declare remaining numeric := p_amount; b record;
+begin
+  for b in select id, qty from public.inventory_batches
+           where item_id = p_item and qty > 0
+           order by expiry_date asc nulls last, received_date asc, created_at asc
+  loop
+    exit when remaining <= 0;
+    if b.qty <= remaining then
+      delete from public.inventory_batches where id = b.id;       -- batch fully consumed
+      remaining := remaining - b.qty;
+    else
+      update public.inventory_batches set qty = qty - remaining, updated_at = now() where id = b.id;
+      remaining := 0;
+    end if;
+  end loop;
+  return p_amount - remaining;   -- amount actually removed
+end;
+$deplete$;
 
 
 -- =============================================================================
@@ -250,9 +329,10 @@ create table if not exists public.waste_log (
   location_id text not null references public.locations(id),
   date        date not null default current_date,
   item        text not null,
-  qty         text not null default '',       -- e.g. '8 each', '0.8 kg'
+  qty         text not null default '',     -- display string e.g. '8 each', '0.8 kg' (not a pure number)
   reason      text not null default '',
   cost        numeric(8,2) not null default 0,
+  logged_by   uuid references auth.users(id),
   created_at  timestamptz not null default now()
 );
 
@@ -261,6 +341,12 @@ create policy "waste_log: authenticated read"
   on public.waste_log for select to authenticated using (true);
 create policy "waste_log: staff+ insert"
   on public.waste_log for insert to authenticated with check (true);
+
+-- Repair: qty holds a display string ('8 each', '0.8 kg'), not a number.
+-- Safe to run on an already-created table (no-op if already text).
+alter table public.waste_log alter column qty drop default;
+alter table public.waste_log alter column qty type text using qty::text;
+alter table public.waste_log alter column qty set default '';
 
 
 -- =============================================================================

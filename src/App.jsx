@@ -7,6 +7,8 @@ import PageLoader from '@/components/PageLoader'
 
 // Lazy-loaded routes (code-split per page for fast initial load)
 const SignIn = lazy(() => import('@/pages/SignIn'))
+const SetPassword = lazy(() => import('@/pages/SetPassword'))
+const Clients = lazy(() => import('@/pages/Clients'))
 const Dashboard = lazy(() => import('@/pages/Dashboard'))
 const Orders = lazy(() => import('@/pages/Orders'))
 const PnL = lazy(() => import('@/pages/PnL'))
@@ -51,12 +53,15 @@ function pathFor(key) {
 }
 
 export default function App() {
-  const { isAuthed, authLoading, landingPath } = useApp()
-  const landing = isAuthed ? landingPath() : '/login'
+  const { isAuthed, authLoading, landingPath, isPlatformAdmin, actingOrgId } = useApp()
+  // A platform admin not inside a client lands on the Clients list; otherwise the
+  // normal role landing (scoped to whichever client they're acting as).
+  const landing = !isAuthed ? '/login' : (isPlatformAdmin && !actingOrgId ? '/clients' : landingPath())
 
-  // While the Supabase session is being restored, render nothing to avoid a
-  // flash-redirect to /login for users who are actually authenticated.
-  if (authLoading) return null
+  // While the Supabase session is being restored, show a loader instead of a
+  // blank screen (still avoids a flash-redirect to /login for authenticated
+  // users, since we only decide `landing` once authLoading is false).
+  if (authLoading) return <PageLoader />
 
   return (
     <Suspense fallback={<PageLoader />}>
@@ -66,7 +71,12 @@ export default function App() {
           element={isAuthed ? <Navigate to={landing} replace /> : <SignIn />}
         />
 
+        {/* Public — invitees land here from the emailed link to choose their own password. */}
+        <Route path="/set-password" element={<SetPassword />} />
+
         <Route element={<AppLayout />}>
+          {/* NeuroChain platform admin — the Clients list (act-as a client from here) */}
+          <Route path="/clients" element={isPlatformAdmin ? <Clients /> : <Navigate to={landing} replace />} />
           {PROTECTED.map(([key, Component]) => (
             <Route
               key={key}

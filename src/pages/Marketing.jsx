@@ -1,218 +1,131 @@
-import { useMemo, useState } from 'react'
-import {
-  MessageSquare, Send, Phone, PhoneMissed, PhoneCall, Voicemail,
-  Plus, X, Megaphone, Eye, BadgePercent, AlertCircle,
-} from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { Megaphone, Plus, Phone, Check, Trash2, Pencil, TrendingUp, PhoneIncoming } from 'lucide-react'
 import { useApp } from '@/context/AppContext'
-import { cn } from '@/lib/utils'
-import { useQuery } from '@/hooks/useQuery'
-import * as db from '@/lib/db'
+import { LOCATIONS, activeLocations, ALL_LOCATIONS_ID } from '@/data/mockData'
+import { gbp, cn } from '@/lib/utils'
+import { loadOrders } from '@/lib/ordersStore'
+import { loadCampaigns, saveCampaign, deleteCampaign, campaignStats, syncCampaigns, SEGMENTS, DEFAULT_SMS_RATE } from '@/lib/campaignsStore'
 import PageHeader from '@/components/layout/PageHeader'
-import { Card } from '@/components/ui/card'
+import { Card, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Skeleton } from '@/components/ui/skeleton'
+import { Modal } from '@/components/ui/modal'
+import GlowIcon from '@/components/ui/GlowIcon'
+import EmptyState from '@/components/ui/EmptyState'
 
-const AUDIENCES = ['All opted-in', 'Lapsed 30+ days', 'Delivery customers', 'Collection customers', 'Top spenders']
+const INPUT = 'h-9 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:border-brand-cyan/60 focus:outline-none focus:ring-2 focus:ring-brand-cyan/20'
 
-const STATUS_VARIANT = { Completed: 'success', Scheduled: 'warning', Sending: 'accent', Draft: 'secondary' }
-const OUTCOME = {
-  Answered: { icon: PhoneCall,  variant: 'success'     },
-  Missed:   { icon: PhoneMissed, variant: 'destructive' },
-  Voicemail:{ icon: Voicemail,  variant: 'warning'     },
-}
-
-function rate(n, d) { return d ? Math.round((n / d) * 100) : 0 }
-
-function Funnel({ c }) {
-  const stages = [
-    { label: 'Sent',      value: c.sent,      pct: 100,                         tone: 'bg-brand-cyan/40'  },
-    { label: 'Delivered', value: c.delivered,  pct: rate(c.delivered, c.sent),   tone: 'bg-brand-cyan/70'  },
-    { label: 'Opened',    value: c.opened,     pct: rate(c.opened, c.sent),      tone: 'bg-brand-cyan'     },
-    { label: 'Redeemed',  value: c.redeemed,   pct: rate(c.redeemed, c.sent),    tone: 'bg-success'  },
-  ]
+function CampaignModal({ locationId, editing, onClose, onSaved }) {
+  const isAll = locationId === ALL_LOCATIONS_ID
+  const [f, setF] = useState(editing || {
+    name: '', message: '', segment: SEGMENTS[0], promoCode: '', discount: '',
+    scheduleAt: '', smsCount: '', smsRate: DEFAULT_SMS_RATE,
+    locationId: isAll ? LOCATIONS[0].id : locationId,
+  })
+  const [err, setErr] = useState(null)
+  const set = (k, v) => setF((s) => ({ ...s, [k]: v }))
+  const save = () => {
+    if (!f.name.trim() || !f.message.trim()) { setErr('Name and message are required.'); return }
+    saveCampaign({ ...f, smsCount: Number(f.smsCount) || 0, smsRate: Number(f.smsRate) || DEFAULT_SMS_RATE, status: 'scheduled' })
+    onSaved()
+  }
   return (
-    <div className="grid grid-cols-4 gap-2">
-      {stages.map((s) => (
-        <div key={s.label}>
-          <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{s.label}</div>
-          <div className="mt-0.5 text-sm font-bold tabular-nums text-foreground">{s.value.toLocaleString()}</div>
-          <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
-            <div className={cn('h-full rounded-full', s.tone)} style={{ width: `${s.pct}%` }} />
-          </div>
-          <div className="mt-0.5 text-[10px] text-muted-foreground">{s.pct}%</div>
+    <Modal title={editing ? 'Edit campaign' : 'New campaign'} onClose={onClose} wide>
+      <div className="space-y-3">
+        {err && <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{err}</div>}
+        <div className="grid grid-cols-2 gap-3">
+          <div className="col-span-2"><label className="text-xs text-muted-foreground">Campaign name</label><input className={cn(INPUT, 'mt-1')} value={f.name} onChange={(e) => set('name', e.target.value)} placeholder="e.g. Rainy Day 15% Off" /></div>
+          <div className="col-span-2"><label className="text-xs text-muted-foreground">Message</label><textarea className={cn(INPUT, 'mt-1 h-20 py-2')} value={f.message} onChange={(e) => set('message', e.target.value)} placeholder="Hi! 15% off today with code RAIN15…" /></div>
+          <div><label className="text-xs text-muted-foreground">Audience segment</label><select className={cn(INPUT, 'mt-1')} value={f.segment} onChange={(e) => set('segment', e.target.value)}>{SEGMENTS.map((s) => <option key={s}>{s}</option>)}</select></div>
+          {isAll && <div><label className="text-xs text-muted-foreground">Location</label><select className={cn(INPUT, 'mt-1')} value={f.locationId} onChange={(e) => set('locationId', e.target.value)}>{activeLocations().filter((l) => l.id !== ALL_LOCATIONS_ID).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select></div>}
+          <div><label className="text-xs text-muted-foreground">Promo code</label><input className={cn(INPUT, 'mt-1 uppercase')} value={f.promoCode} onChange={(e) => set('promoCode', e.target.value.toUpperCase())} placeholder="RAIN15" /></div>
+          <div><label className="text-xs text-muted-foreground">Discount</label><input className={cn(INPUT, 'mt-1')} value={f.discount} onChange={(e) => set('discount', e.target.value)} placeholder="15% or £5" /></div>
+          <div><label className="text-xs text-muted-foreground">Schedule</label><input type="datetime-local" className={cn(INPUT, 'mt-1')} value={f.scheduleAt} onChange={(e) => set('scheduleAt', e.target.value)} /></div>
+          <div><label className="text-xs text-muted-foreground">Recipients (SMS count)</label><input type="number" min="0" className={cn(INPUT, 'mt-1')} value={f.smsCount} onChange={(e) => set('smsCount', e.target.value)} placeholder="0" /></div>
+          <div><label className="text-xs text-muted-foreground">£ / SMS</label><input type="number" min="0" step="0.001" className={cn(INPUT, 'mt-1')} value={f.smsRate} onChange={(e) => set('smsRate', e.target.value)} /></div>
         </div>
-      ))}
-    </div>
+        <div className="rounded-lg border border-brand-cyan/20 bg-brand-cyan/5 px-3 py-2 text-xs text-muted-foreground">Saving schedules the campaign. Actual SMS sending needs a telephony provider (e.g. Twilio) — until connected it shows <span className="font-medium text-foreground">“will send once live.”</span></div>
+        <div className="flex justify-end gap-2 pt-1"><Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button><Button size="sm" onClick={save}><Check className="h-3.5 w-3.5" /> Save campaign</Button></div>
+      </div>
+    </Modal>
   )
 }
 
 export default function Marketing() {
   const { locationId } = useApp()
-  const [compose, setCompose] = useState(null)
-  const [sending, setSending] = useState(false)
+  const [modal, setModal] = useState(null)
+  const [tick, setTick] = useState(0)
+  const refresh = () => setTick((t) => t + 1)
+  useEffect(() => { syncCampaigns().then(refresh) }, [])
+  const campaigns = useMemo(() => loadCampaigns(locationId), [locationId, tick])
+  const orders = useMemo(() => loadOrders(), [tick])
+  const calls = [] // real call log comes from a telephony integration (empty until wired)
 
-  const { data: campaigns, loading: campLoading, error: campError, refetch: refetchCamp } = useQuery(
-    () => db.fetchSmsCampaigns(locationId),
-    [locationId],
-  )
-  const { data: calls, loading: callsLoading, error: callsError } = useQuery(
-    () => db.fetchCallLog(locationId),
-    [locationId],
-  )
-
-  const allCampaigns = campaigns || []
-  const allCalls     = calls     || []
-  const loading = campLoading || callsLoading
-  const error   = campError   || callsError
-
-  const stats = useMemo(() => {
-    const completed = allCampaigns.filter((c) => c.sent > 0)
-    const sent      = completed.reduce((s, c) => s + c.sent, 0)
-    const opened    = completed.reduce((s, c) => s + c.opened, 0)
-    const redeemed  = completed.reduce((s, c) => s + c.redeemed, 0)
-    return {
-      campaigns: allCampaigns.length,
-      sent,
-      openRate: rate(opened, sent),
-      redeemed,
-      missed: allCalls.filter((c) => c.outcome === 'Missed').length,
-    }
-  }, [allCampaigns, allCalls])
-
-  async function send() {
-    if (!compose.name || !compose.message) return
-    setSending(true)
-    const base = 1200
-    const campaign = {
-      name:      compose.name,
-      audience:  compose.audience,
-      message:   compose.message,
-      sent:      base,
-      delivered: Math.round(base * 0.98),
-      opened:    Math.round(base * 0.46),
-      redeemed:  Math.round(base * 0.07),
-      status:    'Completed',
-      date:      new Date().toLocaleDateString('en-GB'),
-    }
-    await db.insertSmsCampaign(locationId, campaign)
-    setSending(false)
-    setCompose(null)
-    refetchCamp()
-  }
+  const totals = useMemo(() => {
+    let redeemed = 0, revenue = 0, cost = 0
+    campaigns.forEach((c) => { const s = campaignStats(c, orders); redeemed += s.redeemed; revenue += s.revenue; cost += s.smsCost })
+    return { count: campaigns.length, redeemed, revenue, cost, net: revenue - cost }
+  }, [campaigns, orders])
 
   return (
     <div>
-      <PageHeader title="Marketing" description="SMS campaigns & caller-ID: reach customers and track results">
-        <Button size="sm" onClick={() => setCompose({ name: '', audience: AUDIENCES[0], message: '' })}>
-          <Plus className="h-3.5 w-3.5" /> New campaign
-        </Button>
+      <PageHeader title="Marketing" description="SMS campaigns, promos & caller-ID">
+        <Button size="sm" onClick={() => setModal({})}><Plus className="h-3.5 w-3.5" /> New campaign</Button>
       </PageHeader>
 
       <div className="space-y-5 p-5 sm:p-8">
-        {error && (
-          <div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
-            <AlertCircle className="h-4 w-4 shrink-0" /> {error}
-          </div>
-        )}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <Card className="p-6"><div className="flex items-start justify-between"><span className="text-sm font-medium text-muted-foreground">Campaigns</span><GlowIcon icon={Megaphone} size="sm" /></div><div className="mt-2 text-2xl font-bold tabular-nums">{totals.count || <span className="text-muted-foreground/60">—</span>}</div></Card>
+          <Card className="p-6"><div className="flex items-start justify-between"><span className="text-sm font-medium text-muted-foreground">Redeemed</span><GlowIcon icon={Check} size="sm" /></div><div className="mt-2 text-2xl font-bold tabular-nums">{totals.redeemed || <span className="text-muted-foreground/60">—</span>}</div></Card>
+          <Card className="p-6"><div className="flex items-start justify-between"><span className="text-sm font-medium text-muted-foreground">Revenue driven</span><GlowIcon icon={TrendingUp} size="sm" /></div><div className="mt-2 text-2xl font-bold tabular-nums">{totals.revenue ? gbp(totals.revenue) : <span className="text-muted-foreground/60">—</span>}</div></Card>
+          <Card className="p-6"><div className="flex items-start justify-between"><span className="text-sm font-medium text-muted-foreground">Net ROI</span><GlowIcon icon={TrendingUp} size="sm" tone={totals.net >= 0 ? 'success' : 'warning'} /></div><div className={cn('mt-2 text-2xl font-bold tabular-nums', totals.revenue ? (totals.net >= 0 ? 'text-success' : 'text-destructive') : '')}>{totals.revenue ? gbp(totals.net) : <span className="text-muted-foreground/60">—</span>}</div></Card>
+        </div>
 
-        {loading ? (
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {Array.from({ length: 4 }).map((_, i) => <Card key={i} className="p-6"><Skeleton className="h-12 w-full" /></Card>)}
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Card className="p-6"><div className="flex items-center gap-1.5 text-xs text-muted-foreground"><Megaphone className="h-3.5 w-3.5 text-brand-cyanText" />Campaigns</div><div className="mt-1 text-xl font-bold tabular-nums">{stats.campaigns}</div></Card>
-            <Card className="p-6"><div className="flex items-center gap-1.5 text-xs text-muted-foreground"><Send className="h-3.5 w-3.5 text-brand-cyanText" />SMS sent</div><div className="mt-1 text-xl font-bold tabular-nums">{stats.sent.toLocaleString()}</div></Card>
-            <Card className="p-6"><div className="flex items-center gap-1.5 text-xs text-muted-foreground"><Eye className="h-3.5 w-3.5 text-brand-cyanText" />Avg open rate</div><div className="mt-1 text-xl font-bold tabular-nums">{stats.openRate}%</div></Card>
-            <Card className="p-6"><div className="flex items-center gap-1.5 text-xs text-muted-foreground"><BadgePercent className="h-3.5 w-3.5 text-success" />Redeemed</div><div className="mt-1 text-xl font-bold tabular-nums">{stats.redeemed.toLocaleString()}</div></Card>
-          </div>
-        )}
-
-        {compose && (
-          <Card className="border-brand-cyan/30 p-6">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="flex items-center gap-2 text-sm font-bold text-foreground"><MessageSquare className="h-4 w-4 text-brand-cyanText" /> New SMS campaign</h3>
-              <button onClick={() => setCompose(null)} className="rounded-md p-1 text-muted-foreground hover:bg-muted/50 hover:text-foreground"><X className="h-4 w-4" /></button>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="text-xs font-medium text-muted-foreground">Campaign name
-                <input value={compose.name} onChange={(e) => setCompose({ ...compose, name: e.target.value })} placeholder="e.g. Friday Flash Deal" className="mt-1 h-9 w-full rounded-lg border bg-background px-3 text-sm text-foreground" />
-              </label>
-              <label className="text-xs font-medium text-muted-foreground">Audience
-                <select value={compose.audience} onChange={(e) => setCompose({ ...compose, audience: e.target.value })} className="mt-1 h-9 w-full rounded-lg border bg-background px-3 text-sm text-foreground">
-                  {AUDIENCES.map((a) => <option key={a}>{a}</option>)}
-                </select>
-              </label>
-            </div>
-            <label className="mt-3 block text-xs font-medium text-muted-foreground">Message
-              <textarea value={compose.message} onChange={(e) => setCompose({ ...compose, message: e.target.value })} rows={3} maxLength={300} placeholder="🍕 Treat yourself tonight: 20% off all pizzas with code…" className="mt-1 w-full rounded-lg border bg-background px-3 py-2 text-sm text-foreground" />
-            </label>
-            <div className="mt-1 flex items-center justify-between text-xs text-muted-foreground">
-              <span>{compose.message.length}/160 chars · {Math.max(1, Math.ceil(compose.message.length / 160))} SMS segment(s)</span>
-            </div>
-            <div className="mt-4 flex gap-2">
-              <Button size="sm" onClick={send} disabled={sending}><Send className="h-3.5 w-3.5" /> {sending ? 'Sending…' : 'Send campaign'}</Button>
-              <Button size="sm" variant="ghost" onClick={() => setCompose(null)}>Cancel</Button>
-            </div>
-          </Card>
-        )}
-
-        <div className="grid gap-4 lg:grid-cols-3">
-          <div className="space-y-3 lg:col-span-2">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Campaigns</h2>
-            {campLoading ? Array.from({ length: 3 }).map((_, i) => <Card key={i} className="p-6"><Skeleton className="h-24 w-full" /></Card>) : (
-              allCampaigns.map((c) => (
-                <Card key={c.id} className="p-6">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-bold text-foreground">{c.name}</span>
-                      <Badge variant={STATUS_VARIANT[c.status] || 'secondary'}>{c.status}</Badge>
-                      {locationId === 'all' && <Badge variant="secondary">{c.location}</Badge>}
-                    </div>
-                    <span className="text-xs text-muted-foreground">{c.date} · {c.audience}</span>
-                  </div>
-                  <p className="mt-2 rounded-lg border border-border/60 bg-background/40 px-3 py-2 text-sm text-foreground/80">{c.message}</p>
-                  {c.sent > 0 ? (
-                    <div className="mt-3"><Funnel c={c} /></div>
-                  ) : (
-                    <p className="mt-3 text-xs text-muted-foreground">Scheduled. Results will appear once it sends.</p>
-                  )}
-                </Card>
-              ))
-            )}
-          </div>
-
-          <div>
-            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-muted-foreground">Call log · caller-ID</h2>
-            <Card className="divide-y divide-border/60">
-              {callsLoading ? Array.from({ length: 5 }).map((_, i) => (
-                <div key={i} className="p-3"><Skeleton className="h-10 w-full" /></div>
-              )) : allCalls.map((call, i) => {
-                const o = OUTCOME[call.outcome] || OUTCOME.Answered
-                const Icon = o.icon
+        <div>
+          <h2 className="mb-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground">Campaigns</h2>
+          {campaigns.length === 0 ? (
+            <Card className="p-4"><EmptyState icon={Megaphone} title="No campaigns yet" hint="Create a campaign — it schedules for real and sends once a telephony provider is connected." /></Card>
+          ) : (
+            <div className="grid gap-4 lg:grid-cols-2">
+              {campaigns.map((c) => {
+                const s = campaignStats(c, orders)
                 return (
-                  <div key={i} className="flex items-center gap-3 p-3">
-                    <span className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-full',
-                      call.outcome === 'Missed' ? 'bg-destructive/15 text-destructive' : 'bg-brand-cyan/10 text-brand-cyanText')}>
-                      <Icon className="h-4 w-4" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-medium text-foreground">{call.name}</div>
-                      <div className="text-xs text-muted-foreground">{call.number} · {call.type}</div>
+                  <Card key={c.id} className="p-6">
+                    <div className="flex items-start justify-between gap-2">
+                      <div><h3 className="font-bold text-foreground">{c.name}</h3><p className="mt-0.5 text-xs text-muted-foreground">{c.segment}{c.promoCode ? ` · code ${c.promoCode}` : ''}{c.discount ? ` · ${c.discount}` : ''}</p></div>
+                      <div className="flex items-center gap-1">
+                        <Badge variant="warning">Will send once live</Badge>
+                        <button onClick={() => setModal({ editing: c })} className="rounded-md p-1.5 text-muted-foreground hover:text-brand-cyanText"><Pencil className="h-3.5 w-3.5" /></button>
+                        <button onClick={() => { deleteCampaign(c.id); refresh() }} className="rounded-md p-1.5 text-muted-foreground hover:text-destructive"><Trash2 className="h-3.5 w-3.5" /></button>
+                      </div>
                     </div>
-                    <div className="shrink-0 text-right">
-                      <div className="text-xs tabular-nums text-muted-foreground">{call.time}</div>
-                      <div className="text-[11px] text-muted-foreground">{call.durationSec ? `${Math.floor(call.durationSec / 60)}m ${call.durationSec % 60}s` : 'N/A'}</div>
+                    <p className="mt-2 line-clamp-2 text-sm text-foreground/80">{c.message}</p>
+                    <div className="mt-4 grid grid-cols-4 gap-2 border-t pt-3 text-center">
+                      <div><div className="text-[10px] uppercase text-muted-foreground">Recipients</div><div className="text-sm font-bold tabular-nums">{c.smsCount || 0}</div></div>
+                      <div><div className="text-[10px] uppercase text-muted-foreground">SMS cost</div><div className="text-sm font-bold tabular-nums">{gbp(s.smsCost, { decimals: 2 })}</div></div>
+                      <div><div className="text-[10px] uppercase text-muted-foreground">Redeemed</div><div className="text-sm font-bold tabular-nums">{s.hasData ? s.redeemed : '—'}</div></div>
+                      <div><div className="text-[10px] uppercase text-muted-foreground">Net ROI</div><div className={cn('text-sm font-bold tabular-nums', s.hasData ? (s.net >= 0 ? 'text-success' : 'text-destructive') : 'text-muted-foreground/60')}>{s.hasData ? gbp(s.net) : '—'}</div></div>
                     </div>
-                  </div>
+                    {!s.hasData && <p className="mt-2 text-[11px] text-muted-foreground">Redemptions + ROI appear once orders use code <span className="font-medium">{c.promoCode || '—'}</span>.</p>}
+                  </Card>
                 )
               })}
-            </Card>
-            <p className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground"><Phone className="h-3.5 w-3.5" /> Placeholder for real telephony / caller-ID integration.</p>
-          </div>
+            </div>
+          )}
         </div>
+
+        <Card className="p-6">
+          <CardHeader className="flex-row items-center justify-between space-y-0 p-0 pb-3">
+            <CardTitle className="flex items-center gap-2 text-base"><PhoneIncoming className="h-4 w-4 text-brand-cyanText" /> Caller-ID · call log</CardTitle>
+            <Badge variant="secondary">Telephony not connected</Badge>
+          </CardHeader>
+          {calls.length === 0 ? (
+            <EmptyState icon={Phone} title="No calls yet — connect telephony" hint="Incoming caller number, matched customer, time and any linked order/booking appear here once a caller-ID / telephony provider is connected (integration point stubbed)." />
+          ) : null}
+        </Card>
       </div>
+
+      {modal && <CampaignModal locationId={locationId} editing={modal.editing} onClose={() => setModal(null)} onSaved={() => { setModal(null); refresh() }} />}
     </div>
   )
 }
