@@ -55,7 +55,10 @@ export async function hydrateLocationsFromDb() {
   try {
     const { supabase } = await import('@/lib/supabase')
     const { data, error } = await supabase.from('locations').select('*').order('created_at')
-    if (error || !data || !data.length) return
+    // A real, empty result (this org genuinely has zero locations yet) must NOT
+    // fall through to the BASE_LOCATIONS demo seed below — only a fetch failure
+    // (error, or no session) should keep the local seed.
+    if (error || !data) return
     dbLocations = data.map((r) => ({ id: r.id, name: r.name, city: r.city || '', address: r.address || '', cuisine: r.cuisine || '', openingHours: r.opening_hours || null, phone: r.phone || '', email: r.email || '', status: r.status || 'active' }))
     refreshLocations()
     if (onLocationsHydrated) onLocationsHydrated()

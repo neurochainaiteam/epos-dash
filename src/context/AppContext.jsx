@@ -27,6 +27,34 @@ function loadJSON(key, fallback) {
   }
 }
 
+// Every org-scoped hybrid cache (locations, recipes, rota, floor plan,
+// checklists, campaigns, permissions, …) is stored under this prefix. On a
+// shared device, one account's cached rows must never bleed into the next
+// account's session — clear them all at every account-boundary transition
+// (sign-in, sign-out, platform-admin "act as client" switch).
+function clearLocalOrgCache() {
+  Object.keys(localStorage)
+    .filter((k) => k.startsWith('neurochain.'))
+    .forEach((k) => localStorage.removeItem(k))
+}
+
+// Client-side 7-day inactivity sign-out. NOTE: this is a UI-layer nicety, not
+// a real security boundary — the underlying Supabase refresh token stays
+// valid indefinitely (session inactivity/timebox limits require a Supabase
+// Pro plan; the free tier rejects that config with a 402). Upgrade to Pro to
+// make this server-enforced instead of just client-enforced.
+const LAST_SEEN_KEY = 'neurochain.lastSeen'
+const INACTIVITY_MS = 7 * 24 * 60 * 60 * 1000
+function touchActivity() {
+  localStorage.setItem(LAST_SEEN_KEY, String(Date.now()))
+}
+function isSessionStale() {
+  const raw = localStorage.getItem(LAST_SEEN_KEY)
+  if (!raw) return false   // no record yet — e.g. fresh sign-in — not stale
+  const last = Number(raw)
+  return Number.isFinite(last) && Date.now() - last > INACTIVITY_MS
+}
+
 export function AppProvider({ children }) {
   const [session, setSession] = useState(null)
   const [profile, setProfile] = useState(null)   // { role, name, job_title, location_id }
@@ -65,14 +93,27 @@ export function AppProvider({ children }) {
   // On mount: restore the existing session (Supabase stores it in localStorage).
   useEffect(() => {
     supabase.auth.getSession().then(async ({ data: { session: s } }) => {
-      setSession(s)
       if (s?.user) {
+        if (isSessionStale()) {
+          // 7+ days since this device last used the app — sign out instead of
+          // silently resuming (see the note above isSessionStale).
+          await supabase.auth.signOut()
+          clearLocalOrgCache()
+          setSession(null)
+          setProfile(null)
+          setAuthLoading(false)
+          return
+        }
+        setSession(s)
         try {
           const p = await fetchProfile(s.user.id)
           setProfile(p)
+          touchActivity()
         } catch {
           setProfile(null)
         }
+      } else {
+        setSession(s)
       }
       setAuthLoading(false)
     })
@@ -88,12 +129,24 @@ export function AppProvider({ children }) {
         try {
           const p = await fetchProfile(s.user.id)
           if (p) setProfile(p)
+          touchActivity()
         } catch { /* keep existing profile on refresh error */ }
       }
     })
 
     return () => subscription.unsubscribe()
   }, [])
+
+  // Keep the activity clock ticking while the tab is open and signed in, so a
+  // continuously-open session doesn't get logged out mid-use after 7 days.
+  useEffect(() => {
+    if (!session) return
+    touchActivity()
+    const id = setInterval(touchActivity, 30 * 60 * 1000)
+    const onVisible = () => { if (document.visibilityState === 'visible') touchActivity() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible) }
+  }, [session])
 
   // Persist Director-editable permission overrides locally.
   useEffect(() => {
@@ -130,6 +183,9 @@ export function AppProvider({ children }) {
   }, [])
 
   async function signIn(email, password) {
+    // Wipe any previous account's cached org data on this device BEFORE this
+    // session starts hydrating, so it can never bleed into the new account.
+    clearLocalOrgCache()
     const { data, error } = await supabase.auth.signInWithPassword({ email, password })
     if (error) throw error
     const p = await fetchProfile(data.user.id)
@@ -139,14 +195,21 @@ export function AppProvider({ children }) {
     }
     setSession(data.session)
     setProfile(p)
+    touchActivity()
+    // Force every store (locations, recipes, rota, floor plan, …) to hydrate
+    // fresh for this account instead of relying on mount-once effects that
+    // already ran for whichever account last used this tab.
+    window.location.reload()
     return p
   }
 
   async function signOut() {
     await supabase.auth.signOut()
     bustQueryCache()
+    clearLocalOrgCache()
     setSession(null)
     setProfile(null)
+    window.location.reload()
   }
 
   function setLocation(locationId) {
@@ -264,14 +327,16 @@ export function AppProvider({ children }) {
     const { error } = await supabase.rpc('set_acting_org', { target: orgId })
     if (error) throw error
     bustQueryCache()   // never show the previous client's cached rows
-    if (session?.user?.id) setProfile(await fetchProfile(session.user.id))
-  }, [session])
+    clearLocalOrgCache()
+    window.location.reload()   // fresh hydration scoped to the client we're now acting as
+  }, [])
   const exitClient = useCallback(async () => {
     const { error } = await supabase.rpc('set_acting_org', { target: null })
     if (error) throw error
     bustQueryCache()
-    if (session?.user?.id) setProfile(await fetchProfile(session.user.id))
-  }, [session])
+    clearLocalOrgCache()
+    window.location.reload()
+  }, [])
 
   const value = useMemo(() => {
     const effective = role ? effectivePermissionList(role, permissions) : []

@@ -58,9 +58,10 @@ export default function App() {
   // normal role landing (scoped to whichever client they're acting as).
   const landing = !isAuthed ? '/login' : (isPlatformAdmin && !actingOrgId ? '/clients' : landingPath())
 
-  // While the Supabase session is being restored, render nothing to avoid a
-  // flash-redirect to /login for users who are actually authenticated.
-  if (authLoading) return null
+  // While the Supabase session is being restored, show a loader instead of a
+  // blank screen (still avoids a flash-redirect to /login for authenticated
+  // users, since we only decide `landing` once authLoading is false).
+  if (authLoading) return <PageLoader />
 
   return (
     <Suspense fallback={<PageLoader />}>
